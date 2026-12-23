@@ -193,6 +193,11 @@ public final class BridgeCardFormatter {
         }
         item.put("name", safeDisplayName(card));
         addAbilityContext(item, card);
+        if (card instanceof StackAbilityView ability && ability.getSourceCard() != null
+                && ability.getSourceCard().getId() != null) {
+            CardView source = ability.getSourceCard();
+            item.put("source_id", viewLocator.getStableShortId(source.getId(), source, gameView));
+        }
         if (includeRules) {
             item.put("rules", BridgePromptFormatting.stripHtmlList(card.getRules()));
         }
