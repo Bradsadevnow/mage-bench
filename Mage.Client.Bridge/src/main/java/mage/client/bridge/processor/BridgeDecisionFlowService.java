@@ -7,6 +7,7 @@ import mage.client.bridge.BridgePromptFormatting;
 import mage.client.bridge.PendingAction;
 import mage.client.bridge.tools.ActionResult;
 import mage.client.bridge.tools.ChooseActionTool;
+import mage.constants.CardType;
 import mage.constants.ManaType;
 import mage.interfaces.callback.ClientCallbackMethod;
 import mage.players.PlayableObjectStats;
@@ -1544,6 +1545,27 @@ public final class BridgeDecisionFlowService {
         return processorState.gameState().playerIdForGame(gameId);
     }
 
+    /**
+     * A tap cost that also taps a creature needs a second untapped creature.
+     * The playable-object list can still include the source after its target
+     * selection was cancelled, so check the current battlefield before tapping.
+     */
+    private static boolean canAutoTapManaAbility(GameView view, UUID sourceId, String description) {
+        int colon = description.indexOf(':');
+        String cost = colon > 0 ? description.substring(0, colon) : description;
+        if (!cost.contains("{T}") || cost.matches(".*\\{[0-9WUBRGC]\\}.*")) {
+            return false;
+        }
+        if (!cost.toLowerCase(java.util.Locale.ROOT).contains("tap an untapped creature you control")) {
+            return true;
+        }
+        PlayerView player = view.getMyPlayer();
+        return player != null && player.getBattlefield().entrySet().stream()
+                .anyMatch(entry -> !entry.getKey().equals(sourceId)
+                        && !entry.getValue().isTapped()
+                        && entry.getValue().getCardTypes().contains(CardType.CREATURE));
+    }
+
     private boolean handleGamePlayManaAuto(UUID gameId, GameClientMessage message) {
         GameView gameView = message.getGameView();
         updateLastGameView(gameView, "GAME_PLAY_MANA_AUTO");
@@ -1635,21 +1657,8 @@ public final class BridgeDecisionFlowService {
                     continue;
                 }
                 PlayableObjectStats stats = entry.getValue();
-                boolean hasTapManaAbility = false;
-                for (String name : stats.getAllManaAbilityNames()) {
-                    if (name.contains("{T}")) {
-                        int colonPos = name.indexOf(':');
-                        if (colonPos > 0) {
-                            String costPart = name.substring(0, colonPos);
-                            if (costPart.matches(".*\\{[0-9WUBRGC]\\}.*")) {
-                                continue;
-                            }
-                        }
-                        hasTapManaAbility = true;
-                        break;
-                    }
-                }
-                if (hasTapManaAbility) {
+                if (stats.getAllManaAbilityNames().stream()
+                        .anyMatch(name -> canAutoTapManaAbility(gameView, objectId, name))) {
                     logger.info("[" + username + "] Mana: \"" + messageText + "\" -> tapping " + objectId.toString().substring(0, 8));
                     processorState.interactionState().resetPoolManaTracking();
                     sendUuidOrDie(gameId, objectId, "manaAuto:tap");
