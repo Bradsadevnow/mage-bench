@@ -373,13 +373,6 @@ public final class BridgePassPriorityFlow {
         );
     }
 
-    private void logLoopDetected(ClientCallbackMethod method) {
-        org.apache.log4j.Logger.getLogger(BridgePassPriorityFlow.class).warn(
-            "[" + context.username() + "] Loop detected (" + context.interactionsThisTurn()
-                + " interactions on turn " + context.lastTurnNumber() + "), auto-passing " + method.name()
-        );
-    }
-
     private void logPlayableCheck(PendingAction action, GameView gameView, boolean hasPlayableCards) {
         int viewSeq = gameView != null ? gameView.getGameSeq() : -1;
         String viewStep = gameView != null && gameView.getStep() != null ? gameView.getStep().toString() : "null";

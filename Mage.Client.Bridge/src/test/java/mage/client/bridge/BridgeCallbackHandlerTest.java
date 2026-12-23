@@ -4069,6 +4069,11 @@ class BridgeCallbackHandlerTest {
             }
 
             @Override
+            public String guardPrompt(PendingAction action, GameView view) {
+                return null; // the loop guard never acts in this test
+            }
+
+            @Override
             public PendingAction resolvePassPriorityAction(PendingAction action) {
                 return action;
             }
