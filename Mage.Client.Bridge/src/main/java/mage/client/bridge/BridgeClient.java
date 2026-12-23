@@ -165,7 +165,18 @@ public class BridgeClient {
             callbackHandler.setDeckList(deck);
 
             String opponentDeckPath = getStringSetting(args, "--opponent-deck", "xmage.bridge.opponentDeck", null);
-            if (opponentDeckPath != null && !opponentDeckPath.isBlank()) {
+            // Magic Steve (Steve vs. Steven): host a table with two human seats for two bridges.
+            String opponentType = getStringSetting(args, "--opponent-type", "xmage.bridge.opponentType", "cpu");
+            if ("bridge".equalsIgnoreCase(opponentType)) {
+                String gameType = getStringSetting(args, "--game-type", "xmage.bridge.gameType", "Two Player Duel");
+                String deckType = getStringSetting(args, "--deck-type", "xmage.bridge.deckType", "Constructed - Freeform");
+                UUID tableId = hostBridgeMatch(session, roomId, username, deck, gameType, deckType);
+                if (tableId == null) {
+                    logger.error("Failed to host a bridge match");
+                    session.connectStop(false, false);
+                    System.exit(1);
+                }
+            } else if (opponentDeckPath != null && !opponentDeckPath.isBlank()) {
                 String opponentName = getStringSetting(args, "--opponent-name", "xmage.bridge.opponentName", "Mage");
                 String gameType = getStringSetting(args, "--game-type", "xmage.bridge.gameType", "Two Player Duel");
                 String deckType = getStringSetting(args, "--deck-type", "xmage.bridge.deckType", "Constructed - Freeform");
@@ -358,6 +369,78 @@ public class BridgeClient {
             return tableId;
         } catch (Exception e) {
             logger.error("Error creating headless CPU match: " + e.getMessage(), e);
+            return null;
+        }
+    }
+
+    /**
+     * Magic Steve (Steve vs. Steven): creates a table with two human seats, joins the first, and starts the match once
+     * the second bridge has joined (mage-bench's observer does the same for its pilots). Prints the table id for the
+     * launcher, which then starts the second bridge with -Dxmage.bridge.tableId.
+     */
+    private static UUID hostBridgeMatch(Session session, UUID roomId, String username, DeckCardLists deck,
+                                        String gameType, String deckType) {
+        try {
+            MatchOptions options = new MatchOptions("Steve vs Steven", gameType, false);
+            options.getPlayerTypes().add(PlayerType.HUMAN);
+            options.getPlayerTypes().add(PlayerType.HUMAN);
+            options.setDeckType(deckType);
+            options.setAttackOption(MultiplayerAttackOption.MULTIPLE);
+            options.setRange(RangeOfInfluence.ALL);
+            options.setWinsNeeded(1);
+            options.setMatchTimeLimit(MatchTimeLimit.NONE);
+            options.setMatchBufferTime(MatchBufferTime.NONE);
+            options.setFreeMulligans(gameType.toLowerCase().contains("commander") ? 1 : 0);
+            options.setSkillLevel(SkillLevel.CASUAL);
+            options.setRollbackTurnsAllowed(true);
+            options.setQuitRatio(100);
+            options.setMinimumRating(0);
+            options.setSpectatorsAllowed(true);
+            TableView table = session.createTable(roomId, options);
+            if (table == null) {
+                logger.error("createTable returned null");
+                return null;
+            }
+            UUID tableId = table.getTableId();
+            if (!session.joinTable(roomId, tableId, username, PlayerType.HUMAN, 1, deck, "")) {
+                logger.error("Failed to join the host seat as " + username);
+                return null;
+            }
+            logger.info("Hosting bridge table " + tableId);
+            System.out.println("STEVE_BRIDGE_TABLE " + tableId);
+            System.out.flush();
+            Thread starter = new Thread(() -> {
+                long deadline = System.currentTimeMillis() + 600_000L;
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        Collection<TableView> tables = session.getTables(roomId);
+                        if (tables != null) {
+                            for (TableView tv : tables) {
+                                if (tableId.equals(tv.getTableId()) && tv.getTableState() == TableState.READY_TO_START) {
+                                    boolean started = session.startMatch(roomId, tableId);
+                                    logger.info("Both seats joined; startMatch=" + started + " for table " + tableId);
+                                    System.out.println((started ? "STEVE_BRIDGE_MATCH_STARTED " : "STEVE_BRIDGE_MATCH_FAILED ") + tableId);
+                                    System.out.flush();
+                                    return;
+                                }
+                            }
+                        }
+                        Thread.sleep(TABLE_POLL_INTERVAL_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    } catch (Exception e) {
+                        logger.warn("Error polling the bridge table: " + e.getMessage());
+                    }
+                }
+                logger.error("Timed out waiting for the second bridge to join table " + tableId);
+                System.out.println("STEVE_BRIDGE_MATCH_TIMEOUT " + tableId);
+                System.out.flush();
+            }, "Steve-Bridge-MatchStarter");
+            starter.setDaemon(true);
+            starter.start();
+            return tableId;
+        } catch (Exception e) {
+            logger.error("Error hosting a bridge match: " + e.getMessage(), e);
             return null;
         }
     }
