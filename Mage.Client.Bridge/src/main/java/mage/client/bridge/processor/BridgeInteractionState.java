@@ -18,6 +18,12 @@ public final class BridgeInteractionState {
     private int lastTurnNumber = -1;
     private int interactionsThisTurn = 0;
     private int maxInteractionsPerTurn = 25;
+    // Magic Steve: progress-aware loop detection replaces the per-turn cap (see BridgeLoopGuard).
+    private final BridgeLoopGuard loopGuard = new BridgeLoopGuard();
+
+    public BridgeLoopGuard loopGuard() {
+        return loopGuard;
+    }
 
     public void setMaxInteractionsPerTurn(int maxInteractionsPerTurn) {
         this.maxInteractionsPerTurn = maxInteractionsPerTurn;

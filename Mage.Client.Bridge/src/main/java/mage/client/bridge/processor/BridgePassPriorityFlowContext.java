@@ -25,6 +25,9 @@ public interface BridgePassPriorityFlowContext {
 
     void executeDefaultAction();
 
+    /** Magic Steve loop guard: null to go on, "stalled", or what the bridge sent when it answered this prompt. */
+    String guardPrompt(PendingAction action, GameView view);
+
     String detectCombatSelect(PendingAction action);
 
     ActionResult pendingActionResult(PendingAction action, String stopReason, Long boardCursorParam);

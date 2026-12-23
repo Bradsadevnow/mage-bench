@@ -152,6 +152,15 @@ public class ActionResult {
     @ResultField(description = "Warning message")
     public String warning;
 
+    @ResultField(description = "Prompts the bridge answered for the player since the last result (actor bridge), with evidence and outcome; the latest copy per id wins")
+    public List<Map<String, Object>> bridge_interventions;
+
+    @ResultField(description = "Bridge diagnostics since the last result (interaction volume); nothing was answered for the player")
+    public List<Map<String, Object>> bridge_diagnostics;
+
+    @ResultField(description = "The bridge's loop guard ran out of recovery and stopped answering: the game is stalled")
+    public Boolean bridge_stalled;
+
     /**
      * Merge non-null fields from source into this result where this result's field is null.
      * Used by mergeActionChoices to fold get_action_choices data into pass_priority results.

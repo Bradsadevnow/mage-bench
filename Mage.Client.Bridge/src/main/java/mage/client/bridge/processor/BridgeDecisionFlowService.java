@@ -276,22 +276,22 @@ public final class BridgeDecisionFlowService {
         String text = input.text();
         Boolean autoTap = input.autoTap();
 
-        if (processorState.interactionState().interactionsThisTurn() > processorState.interactionState().maxInteractionsPerTurn()) {
-            logger.warn("[" + username + "] Loop detected (" + processorState.interactionState().interactionsThisTurn()
-                + " interactions this turn), auto-handling " + action.method().name());
-            try {
-                executeDefaultAction();
-            } catch (BridgeResponseDeliveryException e) {
+        // Magic Steve: a prompt that keeps coming back with nothing changed is answered by the loop guard, once, and
+        // recorded as the bridge's act; volume alone never answers for Steve.
+        String guarded = guardPrompt(action, loopViewFor(action));
+        if (guarded != null) {
+            if ("stalled".equals(guarded)) {
                 result.success = false;
-                result.error = e.getMessage();
-                result.error_code = "response_delivery_failed";
+                result.error = "The bridge's loop guard ran out of recovery: the same prompts keep returning with no progress, so the game is reported stalled.";
+                result.error_code = "game_stalled";
                 result.retryable = false;
-                attachUnseenChat(result);
-                return chooseActionDone(result);
+                result.bridge_stalled = true;
+            } else {
+                result.success = true;
+                result.action_taken = "bridge_intervened_loop";
+                result.warning = "This prompt kept returning with nothing changed, so the bridge answered it (" + guarded + "); your choice was not sent.";
             }
-            result.success = true;
-            result.action_taken = "auto_passed_loop_detected";
-            result.warning = "Too many interactions this turn (" + processorState.interactionState().interactionsThisTurn() + "). Auto-passing until next turn.";
+            attachUnseenChat(result);
             return chooseActionDone(result);
         }
 
@@ -748,6 +748,7 @@ public final class BridgeDecisionFlowService {
             + ",gameOver=" + processorState.gameState().gameOverObserved();
         logger.info("[" + username + "] chooseAction wakeup: " + summary);
         eventLogger.log("CHOOSE_ACTION_WAKEUP", nextAction.gameId(), summary);
+        attachBridgeOutbox(result);
     }
 
     public void finishChooseActionWithoutNextDecision(
@@ -768,6 +769,7 @@ public final class BridgeDecisionFlowService {
             PendingAction nextAction) {
         result.game_seq = nextAction.gameSeq();
         mergeActionChoices(result, null, nextAction);
+        attachBridgeOutbox(result);
     }
 
     public void finishBatchChooseActionWithoutNextDecision(ChooseActionTool.Result result) {
@@ -865,6 +867,21 @@ public final class BridgeDecisionFlowService {
             processorState.gameState().playerDead(),
             processorState.gameState().gameOverObserved()
         );
+        BridgeLoopGuard guard = loopGuard();
+        if (processorState.gameState().gameOverObserved()) {
+            guard.gameOver();
+        }
+        List<Map<String, Object>> interventions = guard.drainInterventions();
+        if (interventions != null) {
+            result.put("bridge_interventions", interventions);
+        }
+        List<Map<String, Object>> diagnostics = guard.drainDiagnostics();
+        if (diagnostics != null) {
+            result.put("bridge_diagnostics", diagnostics);
+        }
+        if (guard.stalled()) {
+            result.put("bridge_stalled", true);
+        }
     }
 
     public void attachUnseenChat(ActionResult result) {
@@ -873,6 +890,224 @@ public final class BridgeDecisionFlowService {
             processorState.gameState().playerDead(),
             processorState.gameState().gameOverObserved()
         );
+        attachBridgeOutbox(result);
+    }
+
+    /**
+     * What the bridge answered for the player since the last result. Every result carries it, including the
+     * choose_action wakeups that never attach chat: a player answering prompt after prompt never calls
+     * pass_priority, and in the first live game (2026-12-20_01-21-54) two mana cancels waited there unseen.
+     */
+    public void attachBridgeOutbox(ActionResult result) {
+        BridgeLoopGuard guard = loopGuard();
+        if (processorState.gameState().gameOverObserved()) {
+            guard.gameOver();
+        }
+        List<Map<String, Object>> interventions = guard.drainInterventions();
+        if (interventions != null) {
+            if (result.bridge_interventions != null) {
+                interventions.addAll(0, result.bridge_interventions);
+            }
+            result.bridge_interventions = interventions;
+        }
+        List<Map<String, Object>> diagnostics = guard.drainDiagnostics();
+        if (diagnostics != null) {
+            if (result.bridge_diagnostics != null) {
+                diagnostics.addAll(0, result.bridge_diagnostics);
+            }
+            result.bridge_diagnostics = diagnostics;
+        }
+        if (guard.stalled()) {
+            result.bridge_stalled = true;
+        }
+    }
+
+    // ---- Magic Steve loop guard adapter -------------------------------------------------------------------------
+
+    /** The guard, wired once to the bridge log so every record and outcome is on disk even if no result follows. */
+    public BridgeLoopGuard loopGuard() {
+        BridgeLoopGuard guard = processorState.interactionState().loopGuard();
+        if (!loopGuardWired) {
+            loopGuardWired = true;
+            guard.setListener(rec -> {
+                String json = new com.google.gson.Gson().toJson(rec);
+                logger.warn("[" + username + "] Bridge intervention: " + json);
+                eventLogger.log("BRIDGE_INTERVENTION", processorState.gameState().currentGameId(), json);
+            });
+        }
+        return guard;
+    }
+
+    private boolean loopGuardWired = false;
+
+    public GameView loopViewFor(PendingAction action) {
+        if (action != null && action.data() instanceof GameClientMessage gcm && gcm.getGameView() != null) {
+            return gcm.getGameView();
+        }
+        return processorState.gameState().lastGameView();
+    }
+
+    /** The guard's view of a prompt: what is asked, what can be chosen, and the state answering it could change. */
+    public BridgeLoopGuard.Observation loopObservation(PendingAction action, GameView view) {
+        BridgeLoopFingerprint fp = new BridgeLoopFingerprint();
+        String method = action == null ? "" : action.method().name();
+        String message = action == null ? "" : action.message();
+        fp.prompt(method, message);
+        java.util.Collection<Object> choiceIds = new ArrayList<>();
+        if (action != null && action.data() instanceof GameClientMessage gcm) {
+            fp.limits(gcm.getMin() + "-" + gcm.getMax() + (gcm.isFlag() ? "|required" : ""));
+            if (action.method() == ClientCallbackMethod.GAME_TARGET) {
+                Set<UUID> targets = findValidTargets(gcm);
+                if (targets != null) {
+                    choiceIds.addAll(targets);
+                }
+            } else if (gcm.getTargets() != null) {
+                choiceIds.addAll(gcm.getTargets());
+            }
+            Choice choice = gcm.getChoice();
+            if (choice != null) {
+                if (choice.isKeyChoice() && choice.getKeyChoices() != null) {
+                    choiceIds.addAll(choice.getKeyChoices().keySet());
+                } else if (choice.getChoices() != null) {
+                    choiceIds.addAll(choice.getChoices());
+                }
+            }
+        } else if (action != null && action.data() instanceof AbilityPickerView picker && picker.getChoices() != null) {
+            choiceIds.addAll(picker.getChoices().keySet());
+        }
+        if (view != null && action != null && action.method() == ClientCallbackMethod.GAME_SELECT
+                && view.getCanPlayObjects() != null && view.getCanPlayObjects().getObjects() != null) {
+            choiceIds.addAll(view.getCanPlayObjects().getObjects().keySet());
+        }
+        fp.choices(choiceIds);
+        int turn = -1;
+        String step = "";
+        if (view != null) {
+            turn = view.getTurn();
+            step = String.valueOf(view.getStep());
+            fp.where(turn, step, view.getActivePlayerName(), view.getPriorityPlayerName());
+            fp.stack(view.getStack() == null ? null : view.getStack().keySet());
+            StringBuilder combat = new StringBuilder();
+            if (view.getCombat() != null) {
+                for (mage.view.CombatGroupView group : view.getCombat()) {
+                    combat.append(group.getAttackers() == null ? "" : group.getAttackers().keySet())
+                        .append("->").append(group.getDefenderId())
+                        .append('/').append(group.getBlockers() == null ? "" : group.getBlockers().keySet()).append(';');
+                }
+            }
+            fp.combat(combat.toString());
+            if (view.getPlayers() != null) {
+                for (PlayerView player : view.getPlayers()) {
+                    ManaPoolView pool = player.getManaPool();
+                    String poolText = pool == null ? "" : pool.getWhite() + "," + pool.getBlue() + "," + pool.getBlack()
+                        + "," + pool.getRed() + "," + pool.getGreen() + "," + pool.getColorless();
+                    StringBuilder counters = new StringBuilder();
+                    if (player.getCounters() != null) {
+                        for (mage.view.CounterView counter : player.getCounters()) {
+                            counters.append(counter.getName()).append(':').append(counter.getCount()).append(',');
+                        }
+                    }
+                    fp.player(player.getName(), player.getLife(), poolText, player.getHandCount(), player.getLibraryCount(),
+                        player.getGraveyard() == null ? 0 : player.getGraveyard().size(),
+                        player.getExile() == null ? 0 : player.getExile().size(), counters.toString());
+                    if (player.getBattlefield() != null) {
+                        for (PermanentView permanent : player.getBattlefield().values()) {
+                            List<String> permanentCounters = new ArrayList<>();
+                            if (permanent.getCounters() != null) {
+                                for (mage.view.CounterView counter : permanent.getCounters()) {
+                                    permanentCounters.add(counter.getName() + ":" + counter.getCount());
+                                }
+                            }
+                            fp.permanent(permanent.getId(), permanent.isTapped(), permanent.getDamage(), permanentCounters,
+                                permanent.getAttachments(), permanent.getAttachedTo());
+                        }
+                    }
+                }
+            }
+        }
+        int seq = action == null ? -1 : action.gameSeq();
+        return new BridgeLoopGuard.Observation(seq, turn, step, method, message, fp.hash(), fp.summary());
+    }
+
+    /**
+     * Shows a prompt to the guard before it is answered. Returns null to go on as usual, "stalled" when the guard has
+     * given up, or a description of what the bridge sent when it answered this one prompt itself.
+     */
+    public String guardPrompt(PendingAction action, GameView view) {
+        if (action == null) {
+            return null;
+        }
+        BridgeLoopGuard guard = loopGuard();
+        BridgeLoopGuard.Observation observation = loopObservation(action, view);
+        BridgeLoopGuard.Verdict verdict = guard.observe(observation);
+        if (verdict.kind == BridgeLoopGuard.Kind.NONE) {
+            return null;
+        }
+        if (verdict.kind == BridgeLoopGuard.Kind.STALLED) {
+            if (processorState.decisionState().pendingAction() == action) {
+                guard.recordStall(observation, verdict.evidence);
+            }
+            logger.warn("[" + username + "] Loop guard: recovery exhausted, reporting the game stalled at " + action.method().name());
+            return "stalled";
+        }
+        String response = safeLoopResponse(action, view);
+        logger.warn("[" + username + "] Loop guard (" + verdict.reason + "): " + response + " at " + action.method().name()
+            + " \"" + abbreviateForLog(action.message(), 80) + "\"");
+        guard.recordIntervention(observation, verdict.reason, response, verdict.evidence);
+        executeDefaultAction();
+        return response;
+    }
+
+    /** What the default answer to this prompt is, said plainly (the table in docs/MAGIC.md). */
+    private String safeLoopResponse(PendingAction action, GameView view) {
+        String message = action.message() == null ? "" : action.message().toLowerCase(java.util.Locale.ROOT);
+        switch (action.method()) {
+            case GAME_SELECT:
+                if (message.contains("attacker")) {
+                    return "declared no attackers";
+                }
+                if (message.contains("blocker")) {
+                    return "declared no blockers";
+                }
+                return "passed priority";
+            case GAME_ASK:
+                return "answered no";
+            case GAME_PLAY_MANA:
+            case GAME_PLAY_XMANA:
+                return "cancelled the payment";
+            case GAME_TARGET: {
+                GameClientMessage msg = (GameClientMessage) action.data();
+                Set<UUID> targets = findValidTargets(msg);
+                if (msg.isFlag() && targets != null && !targets.isEmpty()) {
+                    UUID first = selectDeterministicTarget(targets, null, view);
+                    return "mandatory target: chose the bridge's first legal target " + first;
+                }
+                return "declined the optional target";
+            }
+            case GAME_CHOOSE_ABILITY:
+                return "mandatory choice: picked the first ability offered";
+            default:
+                return "mandatory choice: the bridge's default answer for " + action.method().name();
+        }
+    }
+
+    /** A record of something the bridge answered outside the guard (a forced cancel), with what is known. */
+    private void recordBridgeAnswer(PendingAction action, String reasonCode, String response) {
+        recordBridgeAnswer(action, null, reasonCode, response);
+    }
+
+    private void recordBridgeAnswer(PendingAction action, GameClientMessage mana, String reasonCode, String response) {
+        GameView view = action != null ? loopViewFor(action)
+            : mana != null && mana.getGameView() != null ? mana.getGameView() : processorState.gameState().lastGameView();
+        BridgeLoopGuard.Observation observation;
+        if (action != null) {
+            observation = loopObservation(action, view);
+        } else {
+            String prompt = mana == null || mana.getMessage() == null ? "" : mana.getMessage();
+            observation = new BridgeLoopGuard.Observation(-1, view == null ? -1 : view.getTurn(),
+                view == null ? "" : String.valueOf(view.getStep()), "GAME_PLAY_MANA", prompt, "", "mana payment");
+        }
+        loopGuard().recordIntervention(observation, reasonCode, response, Map.of());
     }
 
     public String username() {
@@ -1061,6 +1296,7 @@ public final class BridgeDecisionFlowService {
             if (clearPendingActionIfCurrent(action)) {
                 logger.info("[" + username + "] " + source
                     + ": auto-cancelling optional GAME_TARGET with no valid targets");
+                recordBridgeAnswer(action, "optional_target_no_legal_target", "declined the optional target (it had no legal target)");
                 sendBooleanOrDie(action.gameId(), false, "auto-cancel optional GAME_TARGET");
                 return NonDecisionActionStatus.AUTO_HANDLED;
             }
@@ -1536,6 +1772,7 @@ public final class BridgeDecisionFlowService {
         processorState.interactionState().clearManaPlan();
         processorState.gameLogState().addSystemMessage("[System] Spell cancelled — mana plan was incorrect or incomplete.");
         eventLogger.log("SPELL_CANCELLED", processorState.gameState().currentGameId(), "mana plan was incorrect or incomplete");
+        recordBridgeAnswer(null, "mana_plan_unusable", "cancelled the spell: the mana plan was incorrect or incomplete");
         sendBooleanOrDie(gameId, false, "cancelSpellFromBadManaPlan");
         return true;
     }
@@ -1686,6 +1923,7 @@ public final class BridgeDecisionFlowService {
                     processorState.interactionState().markFailedManaCast(payingForId);
                     processorState.gameLogState().addSystemMessage("[System] Spell cancelled — not enough mana to complete payment.");
                     eventLogger.log("SPELL_CANCELLED", processorState.gameState().currentGameId(), "not enough mana to complete payment");
+                    recordBridgeAnswer(null, message, "mana_pool_no_progress", "cancelled the spell: paying from the mana pool made no progress");
                     sendBooleanOrDie(gameId, false, "manaAuto:pool_loop_cancel");
                     return true;
                 }
@@ -1707,6 +1945,7 @@ public final class BridgeDecisionFlowService {
         processorState.interactionState().clearManaPlan();
         processorState.gameLogState().addSystemMessage("[System] Spell cancelled — not enough mana to complete payment.");
         eventLogger.log("SPELL_CANCELLED", processorState.gameState().currentGameId(), "not enough mana to complete payment");
+        recordBridgeAnswer(null, message, "mana_no_source", "cancelled the spell: no mana source could pay the rest");
         sendBooleanOrDie(gameId, false, "manaAuto:no_source_cancel");
         return true;
     }

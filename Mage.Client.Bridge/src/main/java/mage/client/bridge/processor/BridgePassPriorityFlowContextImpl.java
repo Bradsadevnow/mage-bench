@@ -59,6 +59,11 @@ public final class BridgePassPriorityFlowContextImpl implements BridgePassPriori
     }
 
     @Override
+    public String guardPrompt(PendingAction action, GameView view) {
+        return decisionFlowService.guardPrompt(action, view);
+    }
+
+    @Override
     public String detectCombatSelect(PendingAction action) {
         return decisionFlowService.detectCombatSelect(action);
     }

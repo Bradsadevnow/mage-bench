@@ -78,9 +78,19 @@ public final class BridgePassPriorityFlow {
                 return;
             }
 
-            if (context.interactionsThisTurn() > context.maxInteractionsPerTurn()) {
-                logLoopDetected(method);
-                context.executeDefaultAction();
+            // Magic Steve: no per-turn cap. The loop guard answers a prompt only when it keeps returning with nothing
+            // changed, records that as the bridge's act, and reports the game stalled when recovery runs out.
+            String guarded = context.guardPrompt(action, actionView);
+            if ("stalled".equals(guarded)) {
+                finish(
+                    context.pendingActionResult(action, "stalled", boardCursorParam, built -> built.bridge_stalled = true),
+                    action,
+                    actionView,
+                    true
+                );
+                return;
+            }
+            if (guarded != null) {
                 actionsPassed++;
                 continue;
             }
