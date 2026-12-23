@@ -1,5 +1,6 @@
 package mage.client.bridge;
 
+import mage.constants.CardType;
 import mage.players.PlayableObjectsList;
 import mage.view.CardView;
 import mage.view.CombatGroupView;
@@ -18,8 +19,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class BridgeGameStateBuilder {
+
+    private static final Pattern COMMANDER_CASTS_PATTERN = Pattern.compile("(\\d+) times? played from the command zone");
+    private static final Pattern COMMANDER_DAMAGE_PATTERN = Pattern.compile("did (\\d+) combat damage to player (.+?)\\.");
 
     private final BridgeCardFormatter cardFormatter;
     private final BridgeViewLocator viewLocator;
@@ -35,6 +41,8 @@ public final class BridgeGameStateBuilder {
     public List<Map<String, Object>> buildPlayersArray(GameView gameView, UUID myPlayerId) {
         var players = new ArrayList<Map<String, Object>>();
 
+        var damageReceivedByName = new HashMap<String, Map<String, Integer>>();
+
         for (PlayerView player : getStablePlayers(gameView, myPlayerId)) {
             var playerInfo = new HashMap<String, Object>();
             playerInfo.put("name", player.getName());
@@ -45,6 +53,7 @@ public final class BridgeGameStateBuilder {
 
             boolean isMe = player.getPlayerId().equals(myPlayerId);
             playerInfo.put("is_you", isMe);
+            int commanderTax = 0;
 
             if (isMe && gameView.getMyHand() != null) {
                 var handCards = new ArrayList<Map<String, Object>>();
@@ -76,6 +85,13 @@ public final class BridgeGameStateBuilder {
                     permInfo.put("name", cardFormatter.safeDisplayName(perm));
                     permInfo.put("tapped", perm.isTapped());
 
+                    if (perm.getCardTypes() != null && !perm.getCardTypes().isEmpty()) {
+                        var cardTypes = new ArrayList<String>();
+                        for (CardType ct : perm.getCardTypes()) {
+                            cardTypes.add(ct.toString());
+                        }
+                        permInfo.put("card_types", cardTypes);
+                    }
                     if (perm.isCreature()) {
                         permInfo.put("power", perm.getPower());
                         permInfo.put("toughness", perm.getToughness());
@@ -97,6 +113,28 @@ public final class BridgeGameStateBuilder {
                     if (perm.isToken()) {
                         permInfo.put("token", true);
                     }
+                    if (perm.getAttachments() != null && !perm.getAttachments().isEmpty()) {
+                        var attachments = new ArrayList<Map<String, Object>>();
+                        for (UUID attId : perm.getAttachments()) {
+                            CardView attView = viewLocator.findCardViewById(attId, gameView);
+                            if (attView != null) {
+                                var attInfo = new HashMap<String, Object>();
+                                attInfo.put("id", viewLocator.getStableShortId(attId, attView, gameView));
+                                attInfo.put("name", cardFormatter.safeDisplayName(attView));
+                                attachments.add(attInfo);
+                            }
+                        }
+                        if (!attachments.isEmpty()) {
+                            permInfo.put("attachments", attachments);
+                        }
+                    }
+                    if (perm.getAttachedTo() != null) {
+                        CardView hostView = viewLocator.findCardViewById(perm.getAttachedTo(), gameView);
+                        if (hostView != null) {
+                            permInfo.put("attached_to_id", viewLocator.getStableShortId(perm.getAttachedTo(), hostView, gameView));
+                            permInfo.put("attached_to", cardFormatter.safeDisplayName(hostView));
+                        }
+                    }
 
                     boolean modified = false;
                     CardView orig = perm.getOriginal();
@@ -104,6 +142,15 @@ public final class BridgeGameStateBuilder {
                         modified = !Objects.equals(
                             BridgePromptFormatting.stripHtmlList(perm.getRules()),
                             BridgePromptFormatting.stripHtmlList(orig.getRules()));
+                        if (perm.isCreature() && orig.getPower() != null && orig.getToughness() != null
+                                && (!Objects.equals(orig.getPower(), perm.getPower())
+                                || !Objects.equals(orig.getToughness(), perm.getToughness()))) {
+                            try {
+                                permInfo.put("base_power", Integer.parseInt(orig.getPower()));
+                                permInfo.put("base_toughness", Integer.parseInt(orig.getToughness()));
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
                     }
                     if (modified) {
                         permInfo.put("modified", true);
@@ -112,6 +159,8 @@ public final class BridgeGameStateBuilder {
                     List<String> rules = BridgePromptFormatting.stripHtmlList(perm.getRules());
                     if (rules != null && !rules.isEmpty()) {
                         permInfo.put("rules", rules);
+                        commanderTax = Math.max(commanderTax, parseCommanderTax(rules));
+                        recordCommanderDamage(cardFormatter.safeDisplayName(perm), rules, damageReceivedByName);
                     }
 
                     String altName = perm.getAlternateName();
@@ -210,15 +259,71 @@ public final class BridgeGameStateBuilder {
 
             if (player.getCommandObjectList() != null && !player.getCommandObjectList().isEmpty()) {
                 var commanders = new ArrayList<String>();
+                var commandZone = new ArrayList<Map<String, Object>>();
                 for (CommandObjectView cmd : player.getCommandObjectList()) {
                     commanders.add(cmd.getName());
+                    if (cmd instanceof CardView cardView) {
+                        var cmdInfo = cardFormatter.buildCardInfoMap(cardView);
+                        if (cardView.getId() != null) {
+                            cmdInfo.put("id", viewLocator.getStableShortId(cardView.getId(), cardView, gameView));
+                        }
+                        commandZone.add(cmdInfo);
+                        List<String> cmdRules = BridgePromptFormatting.stripHtmlList(cardView.getRules());
+                        if (cmdRules != null && !cmdRules.isEmpty()) {
+                            commanderTax = Math.max(commanderTax, parseCommanderTax(cmdRules));
+                            recordCommanderDamage(cardFormatter.safeDisplayName(cardView), cmdRules, damageReceivedByName);
+                        }
+                    }
                 }
                 playerInfo.put("commanders", commanders);
+                if (!commandZone.isEmpty()) {
+                    playerInfo.put("command_zone", commandZone);
+                }
+            }
+            if (commanderTax > 0) {
+                playerInfo.put("commander_tax", commanderTax);
             }
 
             players.add(playerInfo);
         }
+        if (!damageReceivedByName.isEmpty()) {
+            for (var playerInfo : players) {
+                Map<String, Integer> byCommander = damageReceivedByName.get(String.valueOf(playerInfo.get("name")));
+                if (byCommander != null && !byCommander.isEmpty()) {
+                    playerInfo.put("commander_damage_from", byCommander);
+                    int total = byCommander.values().stream().mapToInt(Integer::intValue).sum();
+                    playerInfo.put("commander_damage_received", total);
+                }
+            }
+        }
         return players;
+    }
+
+    private static int parseCommanderTax(List<String> rules) {
+        int tax = 0;
+        for (String line : rules) {
+            Matcher m = COMMANDER_CASTS_PATTERN.matcher(line);
+            if (m.find()) {
+                tax = Math.max(tax, Integer.parseInt(m.group(1)));
+            }
+        }
+        return tax;
+    }
+
+    private static void recordCommanderDamage(
+            String commanderName,
+            List<String> rules,
+            Map<String, Map<String, Integer>> damageReceivedByName) {
+        for (String line : rules) {
+            Matcher m = COMMANDER_DAMAGE_PATTERN.matcher(line);
+            if (m.find()) {
+                int dmg = Integer.parseInt(m.group(1));
+                String targetName = m.group(2).trim();
+                damageReceivedByName
+                    .computeIfAbsent(targetName, ignored -> new HashMap<>())
+                    .merge(commanderName, dmg, Math::max);
+            }
+        }
     }
 
     public List<Map<String, Object>> buildCombatGroups(GameView gameView) {

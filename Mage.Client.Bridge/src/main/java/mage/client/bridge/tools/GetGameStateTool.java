@@ -50,6 +50,18 @@ public class GetGameStateTool {
 
         @ResultField(description = "Sequence number")
         public Integer game_seq;
+
+        @ResultField(description = "Ordered bridge events associated with this snapshot")
+        public List<Map<String, Object>> events;
+
+        @ResultField(description = "Ordered state transitions since snapshot_id when include_transitions is true")
+        public List<Map<String, Object>> transitions;
+
+        @ResultField(description = "True if the transition ring buffer overflowed since snapshot_id")
+        public Boolean transitions_truncated;
+
+        @ResultField(description = "Oldest retained snapshot_id in the transition buffer when truncated")
+        public Long earliest_transition_snapshot_id;
     }
 
     @Tool(
@@ -58,8 +70,9 @@ public class GetGameStateTool {
     )
     public static Result execute(
             BridgeCallbackHandler handler,
-            @Param(description = "Snapshot identifier from a previous get_game_state call. Returns compact payload if unchanged.") Long snapshot_id) {
-        return handler.getGameState(snapshot_id);
+            @Param(description = "Snapshot identifier from a previous get_game_state call. Returns compact payload if unchanged.") Long snapshot_id,
+            @Param(description = "When true and snapshot_id is provided, returns ordered intermediate state transitions paired with XMage events.") Boolean include_transitions) {
+        return handler.getGameState(snapshot_id, include_transitions);
     }
 
     public static List<Map<String, Object>> examples() {

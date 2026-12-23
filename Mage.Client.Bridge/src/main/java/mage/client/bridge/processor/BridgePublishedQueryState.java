@@ -3,9 +3,14 @@ package mage.client.bridge.processor;
 import mage.client.bridge.PendingAction;
 import mage.client.bridge.tools.ActionResult;
 import mage.client.bridge.tools.McpToolRegistry;
+import mage.game.BridgeLogEntry;
 import mage.view.GameView;
 import org.apache.log4j.Logger;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
@@ -29,6 +34,10 @@ public final class BridgePublishedQueryState {
     private BridgeProjectedActionContext projectedActionContext = BridgeProjectedActionContext.empty();
     private GameView projectedGameView = null;
     private String lastPublishedGameStatePayload = null;
+    private static final int MAX_TRANSITION_HISTORY = 256;
+    private final List<BridgePublishedTransition> transitionHistory = new ArrayList<>();
+    private long lastTransitionSnapshotId = -1L;
+    private int lastTransitionLogCursor = 0;
 
     public BridgePublishedQueryState(
             Logger logger,
@@ -103,6 +112,9 @@ public final class BridgePublishedQueryState {
         projectedActionContext = BridgeProjectedActionContext.empty();
         projectedGameView = null;
         publishedOracleIndex = BridgePublishedOracleIndex.empty();
+        transitionHistory.clear();
+        lastTransitionSnapshotId = -1L;
+        lastTransitionLogCursor = 0;
         traceProjectedGameStateChange(
             cause,
             previous,
@@ -147,11 +159,60 @@ public final class BridgePublishedQueryState {
     }
 
     private BridgePublishedQuerySnapshot buildPublishedSnapshot() {
+        BridgePublishedGameLog gameLog = publishedGameLogSupplier.get();
+        if (projectedGameState.available()
+                && projectedGameState.snapshotId() != null
+                && projectedGameState.snapshotId().longValue() != lastTransitionSnapshotId) {
+            var events = new ArrayList<Map<String, Object>>();
+            for (BridgePublishedLogEntry entry : gameLog.entries()) {
+                if (entry.seq() < lastTransitionLogCursor || !entry.isBridgeEvent()) {
+                    continue;
+                }
+                events.add(toEventMap(entry.seq(), entry.bridgeEvent()));
+            }
+            lastTransitionLogCursor = gameLog.nextCursor();
+            lastTransitionSnapshotId = projectedGameState.snapshotId();
+            transitionHistory.add(new BridgePublishedTransition(projectedGameState, List.copyOf(events)));
+            if (transitionHistory.size() > MAX_TRANSITION_HISTORY) {
+                transitionHistory.remove(0);
+            }
+        }
         return new BridgePublishedQuerySnapshot(
             projectedActionChoices,
             projectedGameState,
-            publishedGameLogSupplier.get()
+            gameLog,
+            List.copyOf(transitionHistory)
         );
+    }
+
+    private static Map<String, Object> toEventMap(int seq, BridgeLogEntry event) {
+        var map = new LinkedHashMap<String, Object>();
+        map.put("seq", seq);
+        map.put("game_seq", event.gameSeq());
+        map.put("type", event.type());
+        map.put("turn", event.turn());
+        if (event.phase() != null) {
+            map.put("phase", event.phase());
+        }
+        if (event.step() != null) {
+            map.put("step", event.step());
+        }
+        if (event.activePlayer() != null) {
+            map.put("active_player", event.activePlayer());
+        }
+        if (event.player() != null) {
+            map.put("player", event.player());
+        }
+        if (event.cardName() != null) {
+            map.put("card", event.cardName());
+        }
+        if (event.targetName() != null) {
+            map.put("target", event.targetName());
+        }
+        if (event.amount() != 0) {
+            map.put("amount", event.amount());
+        }
+        return Collections.unmodifiableMap(map);
     }
 
     private BridgeProjectionInputs projectionInputs() {

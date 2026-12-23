@@ -685,6 +685,10 @@ public class BridgeCallbackHandler {
         return mcpQueryApi.getGameState(snapshotId);
     }
 
+    public GetGameStateTool.Result getGameState(Long snapshotId, Boolean includeTransitions) {
+        return mcpQueryApi.getGameState(snapshotId, includeTransitions);
+    }
+
     public GetGameStateTool.Result getGameState() {
         return mcpQueryApi.getGameState();
     }
