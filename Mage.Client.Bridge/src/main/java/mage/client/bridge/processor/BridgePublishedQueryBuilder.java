@@ -322,6 +322,19 @@ public final class BridgePublishedQueryBuilder {
     private List<Object> buildAskChoices(ActionResult result, PendingAction action, GameView gameView) {
         result.response_type = "boolean";
         result.respond_with = "choice=yes or choice=no";
+        // The buttons XMage shows a human: the left one answers yes, the right one no.
+        if (action.data() instanceof GameClientMessage askMessage && askMessage.getOptions() != null) {
+            Map<String, Serializable> askOptions = askMessage.getOptions();
+            if (askOptions.get("UI.left.btn.text") instanceof String yes && !yes.isBlank()) {
+                result.yes_label = BridgePromptFormatting.stripHtml(yes);
+            }
+            if (askOptions.get("UI.right.btn.text") instanceof String no && !no.isBlank()) {
+                result.no_label = BridgePromptFormatting.stripHtml(no);
+            }
+            if (askOptions.get("secondMessage") instanceof String second && !second.isBlank()) {
+                result.detail = BridgePromptFormatting.stripHtml(second);
+            }
+        }
 
         String askMsg = action.message();
         if (askMsg != null && askMsg.toLowerCase().contains("mulligan") && gameView != null) {

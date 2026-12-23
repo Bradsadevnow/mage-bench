@@ -57,6 +57,20 @@ public class ActionResult {
     @ResultField(description = "declare_attackers or declare_blockers")
     public String combat_phase;
 
+    // Steve (2026-12-23): a two-button question's own labels and detail. XMage's "Creature selection" (Slaughter the
+    // Strong) means yes = "End the selection", no = "Continue the selection", with "Selected: ..." as its detail.
+    @ResultField(description = "What answering yes does, from the question's own button (yes/no questions)",
+        conditional = "action_pending")
+    public String yes_label;
+
+    @ResultField(description = "What answering no does, from the question's own button (yes/no questions)",
+        conditional = "action_pending")
+    public String no_label;
+
+    @ResultField(description = "The question's second line, such as what is selected so far",
+        conditional = "action_pending")
+    public String detail;
+
     @ResultField(description = "Combat groups",
         conditional = "action_pending")
     public List<Map<String, Object>> combat;
