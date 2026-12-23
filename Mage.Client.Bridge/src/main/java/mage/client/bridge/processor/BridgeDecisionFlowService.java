@@ -541,6 +541,11 @@ public final class BridgeDecisionFlowService {
                     }
                 }
                 case GAME_CHOOSE_ABILITY -> {
+                    if (resolvedIndex == null && answer != null && !answer) {
+                        sendUuidOrDie(gameId, null, "chooseAction:GAME_CHOOSE_ABILITY_cancel");
+                        result.action_taken = "cancelled";
+                        break;
+                    }
                     if (resolvedIndex == null) {
                         return chooseActionDone(buildChooseActionError(result, "missing_param",
                             "GAME_CHOOSE_ABILITY requires index=N. Call get_action_choices first to see the available abilities, then choose_action with the index of the one you want.",
