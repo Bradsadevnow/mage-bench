@@ -319,6 +319,13 @@ public class BridgeClient {
         logger.info("Done.");
     }
 
+    private static String[] splitSetting(String value) {
+        if (value == null || value.isBlank()) {
+            return new String[0];
+        }
+        return java.util.Arrays.stream(value.split("\\|")).map(String::trim).filter(v -> !v.isEmpty()).toArray(String[]::new);
+    }
+
     private static UUID createAndStartCpuMatch(
             Session session,
             UUID roomId,
@@ -330,9 +337,16 @@ public class BridgeClient {
             String deckType
     ) {
         try {
-            MatchOptions options = new MatchOptions("Headless Match", gameType, false);
+            // Magic Steve (four-player Commander): -Dxmage.bridge.podDecks lists the other bots' deck files, separated by
+            // '|', and -Dxmage.bridge.podNames their names. Without them this is the one-opponent match it always was.
+            String[] podDecks = splitSetting(System.getProperty("xmage.bridge.podDecks", ""));
+            String[] podNames = splitSetting(System.getProperty("xmage.bridge.podNames", ""));
+            boolean pod = podDecks.length > 0;
+            MatchOptions options = new MatchOptions(pod ? "Steve Pod" : "Headless Match", gameType, pod);
             options.getPlayerTypes().add(PlayerType.HUMAN);
-            options.getPlayerTypes().add(PlayerType.COMPUTER_MAD);
+            for (int i = 0; i <= podDecks.length; i++) {
+                options.getPlayerTypes().add(PlayerType.COMPUTER_MAD);
+            }
             options.setDeckType(deckType);
             options.setAttackOption(MultiplayerAttackOption.MULTIPLE);
             options.setRange(RangeOfInfluence.ALL);
@@ -361,6 +375,14 @@ public class BridgeClient {
             if (!session.joinTable(roomId, tableId, opponentName, PlayerType.COMPUTER_MAD, 1, opponentDeck, "")) {
                 logger.error("Failed to join CPU seat as " + opponentName);
                 return null;
+            }
+            for (int i = 0; i < podDecks.length; i++) {
+                String name = i < podNames.length && !podNames[i].isBlank() ? podNames[i] : "Mage" + (i + 2);
+                DeckCardLists podDeck = loadDeck(podDecks[i]);
+                if (podDeck == null || !session.joinTable(roomId, tableId, name, PlayerType.COMPUTER_MAD, 1, podDeck, "")) {
+                    logger.error("Failed to join pod CPU seat as " + name + " with " + podDecks[i]);
+                    return null;
+                }
             }
             if (!session.startMatch(roomId, tableId)) {
                 logger.error("startMatch returned false for table " + tableId);
