@@ -1,5 +1,6 @@
 package mage.client.bridge;
 
+import mage.view.AbilityView;
 import mage.view.CardView;
 import mage.view.CardsView;
 import mage.view.GameView;
@@ -121,6 +122,7 @@ public final class BridgeCardFormatter {
         }
         if (cv != null) {
             entry.put("name", safeDisplayName(cv));
+            addAbilityContext(entry, cv);
             if (cv instanceof PermanentView pv) {
                 entry.put("target_type", "permanent");
                 if (pv.isCreature() && cv.getPower() != null) {
@@ -190,7 +192,7 @@ public final class BridgeCardFormatter {
             item.put("id", viewLocator.getStableShortId(card.getId(), card, gameView));
         }
         item.put("name", safeDisplayName(card));
-        addStackAbilityContext(item, card);
+        addAbilityContext(item, card);
         if (includeRules) {
             item.put("rules", BridgePromptFormatting.stripHtmlList(card.getRules()));
         }
@@ -214,11 +216,15 @@ public final class BridgeCardFormatter {
         return item;
     }
 
-    private void addStackAbilityContext(Map<String, Object> item, CardView card) {
-        if (!(card instanceof StackAbilityView sav)) {
+    private void addAbilityContext(Map<String, Object> item, CardView card) {
+        CardView sourceCard;
+        if (card instanceof StackAbilityView ability) {
+            sourceCard = ability.getSourceCard();
+        } else if (card instanceof AbilityView ability) {
+            sourceCard = ability.getSourceCard();
+        } else {
             return;
         }
-        CardView sourceCard = sav.getSourceCard();
         if (sourceCard != null) {
             item.put("source_card", safeDisplayName(sourceCard));
         }
