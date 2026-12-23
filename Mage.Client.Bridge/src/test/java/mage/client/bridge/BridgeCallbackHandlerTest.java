@@ -3105,6 +3105,69 @@ class BridgeCallbackHandlerTest {
     }
 
     @Test
+    void transitionsFollowTheClientsStateInPublishOrderNotSnapshotIdOrder() throws Exception {
+        // snapshot_id is a content hash: transitions after the client's state are found by position, not by
+        // comparing ids (which froze Steve's board for two turns when a large hash came along).
+        BridgeMageClient client = new BridgeMageClient("TestPlayer");
+        BridgeCallbackHandler handler = client.getCallbackHandler();
+        UUID gameId = UUID.randomUUID();
+        UUID tableId = UUID.randomUUID();
+        UUID playerId = UUID.randomUUID();
+        client.setSession((Session) Proxy.newProxyInstance(
+            Session.class.getClassLoader(),
+            new Class<?>[]{Session.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "joinGame" -> true;
+                case "getGameChatId" -> Optional.empty();
+                default -> defaultReturnValue(method.getReturnType());
+            }
+        ));
+        handler.handleCallback(new ClientCallback(
+            ClientCallbackMethod.START_GAME,
+            gameId,
+            new TableClientMessage().withTable(tableId, null).withPlayer(playerId),
+            false
+        ));
+        var ids = new java.util.ArrayList<Long>();
+        var seqs = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < 7; i++) {
+            PlayerView player = playerView(playerId, "TestPlayer", "p2");
+            setField(player, "life", 40 - i);
+            handler.handleCallback(new ClientCallback(
+                i == 0 ? ClientCallbackMethod.GAME_INIT : ClientCallbackMethod.GAME_UPDATE,
+                gameId,
+                gameView(100 + i * 10, List.of(player), new CardsView()),
+                false
+            ));
+            handler.awaitProcessorIdle();
+            GetGameStateTool.Result live = handler.getGameState(null);
+            ids.add(live.snapshot_id);
+            seqs.add(live.game_seq);
+        }
+        assertThat(new java.util.HashSet<>(ids)).hasSize(7);
+
+        for (int k = 0; k < 6; k++) {
+            GetGameStateTool.Result result = handler.getGameState(ids.get(k), true);
+            assertThat(result.transitions_truncated).as("client at state %d", k).isNotEqualTo(Boolean.TRUE);
+            assertThat(result.transitions).as("client at state %d", k).isNotNull();
+            assertThat(result.transitions.stream().map(tr -> tr.get("snapshot_id")).toList())
+                .as("client at state %d", k)
+                .containsExactlyElementsOf(ids.subList(k + 1, 7));
+            assertThat(result.transitions.stream().map(tr -> ((Number) tr.get("game_seq")).intValue()).toList())
+                .containsExactlyElementsOf(seqs.subList(k + 1, 7));
+        }
+        assertThat(handler.getGameState(ids.get(6), true).unchanged).isTrue();
+
+        long unknown = 1L;
+        while (ids.contains(unknown)) {
+            unknown++;
+        }
+        GetGameStateTool.Result lost = handler.getGameState(unknown, true);
+        assertThat(lost.transitions_truncated).isTrue();
+        assertThat(lost.transitions.stream().map(tr -> tr.get("snapshot_id")).toList()).endsWith(ids.get(6));
+    }
+
+    @Test
     void getGameStateWithSnapshotIdWaitsForQueuedCallbacksBeforeReportingUnchanged() throws Exception {
         BridgeMageClient client = new BridgeMageClient("TestPlayer");
         BridgeCallbackHandler handler = client.getCallbackHandler();

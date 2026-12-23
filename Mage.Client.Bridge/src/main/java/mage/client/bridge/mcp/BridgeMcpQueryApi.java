@@ -4,6 +4,7 @@ import mage.client.bridge.processor.BridgePublishedGameState;
 import mage.client.bridge.processor.BridgePublishedLogEntry;
 import mage.client.bridge.processor.BridgePublishedQuerySnapshot;
 import mage.client.bridge.processor.BridgePublishedQueryState;
+import mage.client.bridge.processor.BridgePublishedTransition;
 import mage.client.bridge.tools.ActionResult;
 import mage.client.bridge.tools.GetGameHistoryTool;
 import mage.client.bridge.tools.GetGameLogTool;
@@ -13,6 +14,7 @@ import mage.game.BridgeLogEntry;
 import org.apache.log4j.Logger;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -159,7 +161,66 @@ public final class BridgeMcpQueryApi {
     }
 
     public GetGameStateTool.Result getGameState(Long snapshotId) {
-        return buildGameStateFromPublished(snapshotId, snapshotGameStateForRead());
+        return getGameState(snapshotId, null);
+    }
+
+    public GetGameStateTool.Result getGameState(Long snapshotId, Boolean includeTransitions) {
+        BridgePublishedQuerySnapshot querySnapshot = snapshotForRead();
+        GetGameStateTool.Result result = buildGameStateFromPublished(snapshotId, querySnapshot.gameState());
+        if (!Boolean.TRUE.equals(result.available) || Boolean.TRUE.equals(result.unchanged)) {
+            return result;
+        }
+        List<BridgePublishedTransition> history = querySnapshot.transitions();
+        if (history != null && !history.isEmpty()) {
+            BridgePublishedTransition latest = history.get(history.size() - 1);
+            if (latest.state().snapshotId() != null
+                    && latest.state().snapshotId().equals(result.snapshot_id)) {
+                result.events = latest.events();
+            }
+            if (Boolean.TRUE.equals(includeTransitions) && snapshotId != null) {
+                // snapshot_id is a content hash (BridgeCursorState), not a counter, so "ids larger than the client's"
+                // picks arbitrary states. Find the client's state in the history (latest match: a hash can recur
+                // when the board returns to an earlier state) and send everything published after it, in order.
+                int seen = -1;
+                for (int i = history.size() - 1; i >= 0; i--) {
+                    if (snapshotId.equals(history.get(i).state().snapshotId())) {
+                        seen = i;
+                        break;
+                    }
+                }
+                if (seen < 0) {
+                    // The client's state already left the buffer: what follows is all we have, and something is lost.
+                    result.transitions_truncated = true;
+                    result.earliest_transition_snapshot_id = history.get(0).state().snapshotId();
+                }
+                var ordered = new java.util.ArrayList<Map<String, Object>>();
+                for (int i = seen + 1; i < history.size(); i++) {
+                    BridgePublishedTransition entry = history.get(i);
+                    ordered.add(transitionToMap(entry.state(), entry.events()));
+                }
+                if (!ordered.isEmpty()) {
+                    result.transitions = ordered;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Object> transitionToMap(BridgePublishedGameState st, List<Map<String, Object>> events) {
+        var map = new LinkedHashMap<String, Object>();
+        map.put("available", true);
+        map.put("snapshot_id", st.snapshotId());
+        map.put("game_seq", st.gameSeq());
+        map.put("turn", st.turn());
+        map.put("phase", st.phase());
+        map.put("step", st.step());
+        map.put("active_player", st.activePlayer());
+        map.put("priority_player", st.priorityPlayer());
+        map.put("players", st.players());
+        map.put("stack", st.stack());
+        map.put("combat", st.combat());
+        map.put("events", events);
+        return map;
     }
 
     public GetGameStateTool.Result getGameState() {
@@ -190,10 +251,6 @@ public final class BridgeMcpQueryApi {
         awaitPublishedReadBarrier.run();
         var gameLog = publishedQueryState.snapshot().gameLog();
         return new BridgeGameLogSnapshot(gameLog.entries(), gameLog.firstCursor(), gameLog.nextCursor());
-    }
-
-    private BridgePublishedGameState snapshotGameStateForRead() {
-        return snapshotForRead().gameState();
     }
 
     private String renderGameLogFlat(
