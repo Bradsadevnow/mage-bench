@@ -1,7 +1,14 @@
 package mage.client.bridge.processor;
 
+import com.google.gson.Gson;
 import mage.interfaces.callback.ClientCallbackMethod;
 import mage.view.ChatMessage;
+import mage.view.GameEndView;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
 
 import java.util.EnumSet;
 import java.util.UUID;
@@ -118,6 +125,9 @@ public final class BridgeCallbackDispatcher {
                     break;
 
                 case END_GAME_INFO:
+                    if (data instanceof GameEndView gameEnd) {
+                        writeTerminalEvidence(objectId, gameEnd);
+                    }
                     context.handleEndGameInfo(objectId);
                     break;
 
@@ -146,4 +156,20 @@ public final class BridgeCallbackDispatcher {
             context.handleProcessorCallbackException(method, e, actionable);
         }
     }
+    private void writeTerminalEvidence(UUID gameId, GameEndView gameEnd) {
+        String destination = System.getProperty("xmage.bridge.terminalFile");
+        if (destination == null || destination.isBlank()) {
+            return;
+        }
+        try {
+            var life = gameEnd.getPlayers().stream()
+                    .map(player -> Map.of("seat", player.getName(), "life", player.getLife()))
+                    .toList();
+            var evidence = Map.of("game_id", gameId.toString(), "source", "xmage_end_game_info", "life", life);
+            Files.writeString(Path.of(destination), new Gson().toJson(evidence));
+        } catch (IOException | RuntimeException error) {
+            context.handleProcessorCallbackException(ClientCallbackMethod.END_GAME_INFO, error, false);
+        }
+    }
+
 }
