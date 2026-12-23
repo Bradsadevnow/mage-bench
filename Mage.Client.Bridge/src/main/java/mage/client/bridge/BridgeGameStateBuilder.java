@@ -50,6 +50,10 @@ public final class BridgeGameStateBuilder {
             playerInfo.put("library_size", player.getLibraryCount());
             playerInfo.put("hand_size", player.getHandCount());
             playerInfo.put("is_active", player.isActive());
+            // Magic Steve (four-player Commander): a player who lost or left stays listed; say so.
+            if (player.hasLeft()) {
+                playerInfo.put("has_left", true);
+            }
 
             boolean isMe = player.getPlayerId().equals(myPlayerId);
             playerInfo.put("is_you", isMe);
