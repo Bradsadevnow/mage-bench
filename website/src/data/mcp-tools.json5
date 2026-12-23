@@ -296,6 +296,21 @@
           "type": "string",
           "description": "declare_attackers or declare_blockers",
         },
+        "yes_label": {
+          "type": "string",
+          "description": "What answering yes does, from the question's own button (yes/no questions)",
+          "conditional": "action_pending",
+        },
+        "no_label": {
+          "type": "string",
+          "description": "What answering no does, from the question's own button (yes/no questions)",
+          "conditional": "action_pending",
+        },
+        "detail": {
+          "type": "string",
+          "description": "The question's second line, such as what is selected so far",
+          "conditional": "action_pending",
+        },
         "combat": {
           "type": "array",
           "items": {
@@ -439,6 +454,24 @@
         "warning": {
           "type": "string",
           "description": "Warning message",
+        },
+        "bridge_interventions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Prompts the bridge answered for the player since the last result (actor bridge), with evidence and outcome; the latest copy per id wins",
+        },
+        "bridge_diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Bridge diagnostics since the last result (interaction volume); nothing was answered for the player",
+        },
+        "bridge_stalled": {
+          "type": "boolean",
+          "description": "The bridge's loop guard ran out of recovery and stopped answering: the game is stalled",
         }
       },
     },
@@ -553,6 +586,10 @@
         "snapshot_id": {
           "type": "integer",
           "description": "Snapshot identifier from a previous get_game_state call. Returns compact payload if unchanged.",
+        },
+        "include_transitions": {
+          "type": "boolean",
+          "description": "When true and snapshot_id is provided, returns ordered intermediate state transitions paired with XMage events.",
         }
       },
       "additionalProperties": false,
@@ -620,6 +657,28 @@
         "game_seq": {
           "type": "integer",
           "description": "Sequence number",
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Ordered bridge events associated with this snapshot",
+        },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Ordered state transitions since snapshot_id when include_transitions is true",
+        },
+        "transitions_truncated": {
+          "type": "boolean",
+          "description": "True if the transition ring buffer overflowed since snapshot_id",
+        },
+        "earliest_transition_snapshot_id": {
+          "type": "integer",
+          "description": "Oldest retained snapshot_id in the transition buffer when truncated",
         }
       },
     },
@@ -786,7 +845,7 @@
   \"success\": true,\n\
   \"name\": \"Snapcaster Mage\",\n\
   \"mana_cost\": \"{1}{U}\",\n\
-  \"type\": \"Creature â€” Human Wizard\",\n\
+  \"type\": \"Creature — Human Wizard\",\n\
   \"rules\": [\n\
     \"Flash\",\n\
     \"When Snapcaster Mage enters the battlefield, target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost.\"\n\
@@ -801,7 +860,7 @@
   \"success\": true,\n\
   \"name\": \"Delver of Secrets\",\n\
   \"mana_cost\": \"{U}\",\n\
-  \"type\": \"Creature â€” Human Wizard\",\n\
+  \"type\": \"Creature — Human Wizard\",\n\
   \"rules\": [\n\
     \"At the beginning of your upkeep, look at the top card of your library. You may reveal that card. If an instant or sorcery card is revealed this way, transform Delver of Secrets.\"\n\
   ],\n\
@@ -809,7 +868,7 @@
   \"toughness\": \"1\",\n\
   \"second_face\": {\n\
     \"name\": \"Insectile Aberration\",\n\
-    \"type\": \"Creature â€” Human Insect\",\n\
+    \"type\": \"Creature — Human Insect\",\n\
     \"rules\": [\n\
       \"Flying\"\n\
     ],\n\
@@ -948,6 +1007,21 @@
         "combat_phase": {
           "type": "string",
           "description": "declare_attackers or declare_blockers",
+        },
+        "yes_label": {
+          "type": "string",
+          "description": "What answering yes does, from the question's own button (yes/no questions)",
+          "conditional": "action_pending",
+        },
+        "no_label": {
+          "type": "string",
+          "description": "What answering no does, from the question's own button (yes/no questions)",
+          "conditional": "action_pending",
+        },
+        "detail": {
+          "type": "string",
+          "description": "The question's second line, such as what is selected so far",
+          "conditional": "action_pending",
         },
         "combat": {
           "type": "array",
@@ -1092,6 +1166,24 @@
         "warning": {
           "type": "string",
           "description": "Warning message",
+        },
+        "bridge_interventions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Prompts the bridge answered for the player since the last result (actor bridge), with evidence and outcome; the latest copy per id wins",
+        },
+        "bridge_diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Bridge diagnostics since the last result (interaction volume); nothing was answered for the player",
+        },
+        "bridge_stalled": {
+          "type": "boolean",
+          "description": "The bridge's loop guard ran out of recovery and stopped answering: the game is stalled",
         }
       },
     },
@@ -1357,6 +1449,21 @@
           "type": "string",
           "description": "declare_attackers or declare_blockers",
         },
+        "yes_label": {
+          "type": "string",
+          "description": "What answering yes does, from the question's own button (yes/no questions)",
+          "conditional": "action_pending",
+        },
+        "no_label": {
+          "type": "string",
+          "description": "What answering no does, from the question's own button (yes/no questions)",
+          "conditional": "action_pending",
+        },
+        "detail": {
+          "type": "string",
+          "description": "The question's second line, such as what is selected so far",
+          "conditional": "action_pending",
+        },
         "combat": {
           "type": "array",
           "items": {
@@ -1500,6 +1607,24 @@
         "warning": {
           "type": "string",
           "description": "Warning message",
+        },
+        "bridge_interventions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Prompts the bridge answered for the player since the last result (actor bridge), with evidence and outcome; the latest copy per id wins",
+        },
+        "bridge_diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+          },
+          "description": "Bridge diagnostics since the last result (interaction volume); nothing was answered for the player",
+        },
+        "bridge_stalled": {
+          "type": "boolean",
+          "description": "The bridge's loop guard ran out of recovery and stopped answering: the game is stalled",
         },
         "success": {
           "type": "boolean",
