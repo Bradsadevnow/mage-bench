@@ -5029,4 +5029,32 @@ class BridgeCallbackHandlerTest {
         method.setAccessible(true);
         return method.invoke(target);
     }
+    @Test
+    void closeTableRemovesOnlyTheTableThisBridgeCreatedAndOnlyOnce() {
+        UUID roomId = UUID.randomUUID();
+        UUID tableId = UUID.randomUUID();
+        var removed = new java.util.ArrayList<UUID>();
+        InvocationHandler sessionHandler = (proxy, method, args) -> {
+            if ("removeTable".equals(method.getName()) && args.length == 2) {
+                assertThat(args[0]).isEqualTo(roomId);
+                removed.add((UUID) args[1]);
+                return true;
+            }
+            return defaultReturnValue(method.getReturnType());
+        };
+        BridgeMageClient client = new BridgeMageClient("TestPlayer");
+        client.setSession((Session) Proxy.newProxyInstance(
+            Session.class.getClassLoader(),
+            new Class<?>[]{Session.class},
+            sessionHandler
+        ));
+        BridgeCallbackHandler handler = client.getCallbackHandler();
+
+        assertThat(handler.closeOwnedTable()).isFalse();
+        handler.setOwnedTable(roomId, tableId);
+        assertThat(handler.ownedTableId()).isEqualTo(tableId);
+        assertThat(handler.closeOwnedTable()).isTrue();
+        assertThat(handler.closeOwnedTable()).isFalse();
+        assertThat(removed).containsExactly(tableId);
+    }
 }

@@ -1761,5 +1761,36 @@
 }",
       }
     ],
+  },
+  {
+    "name": "close_table",
+    "description": "End the match on the table this bridge created: XMage removes the table, and a game still running on it ends with no winner, CPU seats included. For stopping a game from the client side; false when this bridge created no table or it is already gone.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "description": "Whether XMage removed the table",
+        },
+        "table_id": {
+          "type": "string",
+          "description": "The table that was removed",
+        }
+      },
+    },
+    "examples": [
+      {
+        "label": "Removed",
+        "value": "{\n\
+  \"success\": true,\n\
+  \"table_id\": \"9f93556a-a702-42ec-b9ec-64c104b20c4f\"\n\
+}",
+      }
+    ],
   }
 ]

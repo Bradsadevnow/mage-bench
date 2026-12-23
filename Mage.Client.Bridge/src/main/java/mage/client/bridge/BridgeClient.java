@@ -167,6 +167,10 @@ public class BridgeClient {
             String opponentDeckPath = getStringSetting(args, "--opponent-deck", "xmage.bridge.opponentDeck", null);
             // Magic Steve (Steve vs. Steven): host a table with two human seats for two bridges.
             String opponentType = getStringSetting(args, "--opponent-type", "xmage.bridge.opponentType", "cpu");
+            boolean creatingTable = "bridge".equalsIgnoreCase(opponentType) || (opponentDeckPath != null && !opponentDeckPath.isBlank());
+            if (creatingTable) {
+                removeLeftoverTables(session, roomId, username);
+            }
             if ("bridge".equalsIgnoreCase(opponentType)) {
                 String gameType = getStringSetting(args, "--game-type", "xmage.bridge.gameType", "Two Player Duel");
                 String deckType = getStringSetting(args, "--deck-type", "xmage.bridge.deckType", "Constructed - Freeform");
@@ -176,6 +180,7 @@ public class BridgeClient {
                     session.connectStop(false, false);
                     System.exit(1);
                 }
+                callbackHandler.setOwnedTable(roomId, tableId);
             } else if (opponentDeckPath != null && !opponentDeckPath.isBlank()) {
                 String opponentName = getStringSetting(args, "--opponent-name", "xmage.bridge.opponentName", "Mage");
                 String gameType = getStringSetting(args, "--game-type", "xmage.bridge.gameType", "Two Player Duel");
@@ -187,6 +192,7 @@ public class BridgeClient {
                     session.connectStop(false, false);
                     System.exit(1);
                 }
+                callbackHandler.setOwnedTable(roomId, tableId);
                 logger.info("Started headless CPU match on table " + tableId);
             } else {
                 String tableIdProp = System.getProperty("xmage.bridge.tableId");
@@ -317,6 +323,30 @@ public class BridgeClient {
         logger.info("Disconnecting...");
         session.connectStop(false, false);
         logger.info("Done.");
+    }
+
+    /**
+     * Removes unfinished tables this username still owns from an earlier bridge (a game stopped or a bridge that died).
+     * XMage keeps such a game running with its CPU seats and hands it to the next session with the same name, so the
+     * new bridge would play the old game while its own table waited (2026-12-23); enough of them ran the server out of
+     * heap. Removing a table ends its game.
+     */
+    private static void removeLeftoverTables(Session session, UUID roomId, String username) {
+        try {
+            Collection<TableView> tables = session.getTables(roomId);
+            if (tables == null) {
+                return;
+            }
+            for (TableView table : tables) {
+                if (username.equals(table.getControllerName()) && table.getTableState() != TableState.FINISHED) {
+                    boolean removed = session.removeTable(roomId, table.getTableId());
+                    logger.info((removed ? "Removed" : "Could not remove") + " leftover table " + table.getTableId()
+                        + " (" + table.getTableState() + ")");
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("Could not check for leftover tables: " + e.getMessage());
+        }
     }
 
     private static String[] splitSetting(String value) {

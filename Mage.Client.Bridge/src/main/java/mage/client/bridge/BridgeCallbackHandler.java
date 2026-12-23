@@ -351,6 +351,39 @@ public class BridgeCallbackHandler {
         this.session = session;
     }
 
+    // The table this bridge created (headless CPU match or a hosted bridge table), so close_table can end it.
+    private volatile UUID ownedRoomId;
+    private volatile UUID ownedTableId;
+
+    public void setOwnedTable(UUID roomId, UUID tableId) {
+        this.ownedRoomId = roomId;
+        this.ownedTableId = tableId;
+    }
+
+    /**
+     * Removes the table this bridge created. XMage lets a table's owner remove it, and removing a table whose game is
+     * still running ends that game (no winner) and drops it from the server, CPU seats included. Without this, a
+     * game stopped from the client side kept running on the server with only its CPU players.
+     */
+    public boolean closeOwnedTable() {
+        Session current = session;
+        UUID roomId = ownedRoomId;
+        UUID tableId = ownedTableId;
+        if (current == null || roomId == null || tableId == null) {
+            return false;
+        }
+        boolean removed = current.removeTable(roomId, tableId);
+        logger.info("close_table: " + (removed ? "removed" : "could not remove") + " table " + tableId);
+        if (removed) {
+            ownedTableId = null;
+        }
+        return removed;
+    }
+
+    public UUID ownedTableId() {
+        return ownedTableId;
+    }
+
     public void setKeepAliveAfterGame(boolean keepAliveAfterGame) {
         keepAliveAfterGameConfig = keepAliveAfterGame;
         applyPersistentProcessorConfig();
