@@ -796,7 +796,10 @@ public final class BridgePublishedQueryBuilder {
                 int idx = 0;
                 for (int i = 0; i < choiceList.size(); i++) {
                     String desc = (String) choiceList.get(i).get("description");
-                    if (deckTypes.contains(desc)) {
+                    // XMage labels the types it sees in play or in hand "Eldrazi (me)"; the key stays "Eldrazi".
+                    // Matching the label alone dropped exactly the types the player holds (Magic Steve, 2026-12-23).
+                    Object key = indexToKey.get(i);
+                    if (deckTypes.contains(desc) || (key instanceof String keyName && deckTypes.contains(keyName))) {
                         var entry = new HashMap<String, Object>();
                         entry.put("index", idx);
                         entry.put("description", desc);
