@@ -49,6 +49,16 @@
                     <mainClass>mage.client.bridge.BridgeClient</mainClass>
                 </configuration>
             </plugin>
+            <plugin>
+                <!-- Tests run in target/test-run so their card database (./db/cards.h2.mv.db) is their own. Run from the
+                     module folder they shared the live bridge's, and a test JVM writing it at exit corrupted it
+                     (2026-12-23: both next games died at startup with "File corrupted in chunk 288"). -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <workingDirectory>${project.build.directory}/test-run</workingDirectory>
+                </configuration>
+            </plugin>
         </plugins>
         <finalName>mage-client-bridge</finalName>
     </build>

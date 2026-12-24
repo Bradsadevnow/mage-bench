@@ -3693,7 +3693,8 @@ class BridgeCallbackHandlerTest {
                 }
             });
 
-            assertThat(joinReturned.await(1, TimeUnit.SECONDS)).isTrue();
+            // A cold card database (tests run in target/test-run) can take over a second to load the deck.
+            assertThat(joinReturned.await(30, TimeUnit.SECONDS)).isTrue();
             BridgeCallbackHandler fresh = client.getCallbackHandler();
             fresh.awaitProcessorIdle();
             client.stop();
@@ -4916,7 +4917,9 @@ class BridgeCallbackHandlerTest {
     }
 
     private static String joinTableDeckPath() {
-        return Path.of("..", "tests", "decks", "filler_opponent.dck")
+        // From the module folder (Maven's "basedir"), not the working folder: tests run in target/test-run so their
+        // card database is their own.
+        return Path.of(System.getProperty("basedir", "."), "..", "tests", "decks", "filler_opponent.dck")
             .toAbsolutePath()
             .normalize()
             .toString();
