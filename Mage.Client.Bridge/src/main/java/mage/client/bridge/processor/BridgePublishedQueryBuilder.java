@@ -397,28 +397,21 @@ public final class BridgePublishedQueryBuilder {
 
                 if (cardView != null) {
                     choiceEntry.put("name", processorServices.cardFormatter().safeDisplayName(cardView));
-                    if (isOnBattlefield) {
-                        choiceEntry.put("action", "activate");
-                        var manaNameSet = new HashSet<>(stats.getAllManaAbilityNames());
-                        var nonManaAbilities = new ArrayList<String>();
-                        for (String name : abilityNames) {
-                            if (!manaNameSet.contains(name)) {
-                                nonManaAbilities.add(name);
-                            }
-                        }
-                        if (!nonManaAbilities.isEmpty()) {
-                            choiceEntry.put("playable_abilities", nonManaAbilities);
-                        }
-                    } else {
-                        choiceEntry.put("action", cardView.isLand() ? "land" : "cast");
+                    var nonManaAbilities = PlayableActionLabels.nonMana(abilityNames, manaNames);
+                    String action = PlayableActionLabels.action(nonManaAbilities, cardView.isLand(), isOnBattlefield);
+                    choiceEntry.put("action", action);
+                    if (!nonManaAbilities.isEmpty()) {
+                        choiceEntry.put("playable_abilities", nonManaAbilities);
+                    }
+                    if ("cast".equals(action)) {
                         String manaCost = cardView.getManaCostStr();
                         if (manaCost != null && !manaCost.isEmpty()) {
                             choiceEntry.put("mana_cost", manaCost);
                         }
-                        if (cardView.isCreature() && cardView.getPower() != null) {
-                            choiceEntry.put("power", cardView.getPower());
-                            choiceEntry.put("toughness", cardView.getToughness());
-                        }
+                    }
+                    if (cardView.isCreature() && cardView.getPower() != null) {
+                        choiceEntry.put("power", cardView.getPower());
+                        choiceEntry.put("toughness", cardView.getToughness());
                     }
                 } else {
                     choiceEntry.put("name", "Unknown (" + objectId.toString().substring(0, 8) + ")");
