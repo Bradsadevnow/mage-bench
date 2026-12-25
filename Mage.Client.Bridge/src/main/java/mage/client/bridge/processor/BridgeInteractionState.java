@@ -3,8 +3,10 @@ package mage.client.bridge.processor;
 import mage.view.GameView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -15,6 +17,10 @@ public final class BridgeInteractionState {
     private List<BridgeManaPlanEntry> manaPlan = null;
     private Integer manaPlanAbilityIndex = null;
     private boolean manaPlanAutoTapFallback = true;
+    // Magic Steve: the payment under way (see ManaPaymentSolver).
+    private String owedCost = null;
+    private ManaPaymentSolver.Step paymentStep = null;
+    private final Map<String, Integer> paymentTries = new HashMap<>();
     private int lastTurnNumber = -1;
     private int interactionsThisTurn = 0;
     private int maxInteractionsPerTurn = 25;
@@ -56,9 +62,35 @@ public final class BridgeInteractionState {
         }
         lastTurnNumber = turn;
         failedManaCasts.clear();
+        paymentTries.clear();
         interactionsThisTurn = 0;
         resetPoolManaTracking();
         clearManaPlan();
+    }
+
+    /** XMage asked for mana: what is owed, with the tap about to be made (null: not planned). */
+    public void startPaymentStep(String owedCost, ManaPaymentSolver.Step step) {
+        this.owedCost = owedCost;
+        this.paymentStep = step;
+    }
+
+    public String owedCost() {
+        return owedCost;
+    }
+
+    public ManaPaymentSolver.Step paymentStep() {
+        return paymentStep;
+    }
+
+
+    public void endPayment() {
+        owedCost = null;
+        paymentStep = null;
+    }
+
+    /** True while the same tap for the same debt hasn't been tried more than twice this turn, so a plan can't loop. */
+    public boolean tryPayment(String key) {
+        return paymentTries.merge(key, 1, Integer::sum) <= 2;
     }
 
     public boolean failedManaCast(UUID objectId) {
@@ -126,6 +158,8 @@ public final class BridgeInteractionState {
 
     public void resetRuntimeState() {
         failedManaCasts.clear();
+        paymentTries.clear();
+        endPayment();
         resetPoolManaTracking();
         clearManaPlan();
         lastTurnNumber = -1;

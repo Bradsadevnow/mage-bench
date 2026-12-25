@@ -1277,6 +1277,12 @@ public final class BridgeDecisionFlowService {
                 || action.method() == ClientCallbackMethod.GAME_PLAY_XMANA) {
             return maybeAutoHandlePendingManaAction(action, source);
         }
+        if (action.method() == ClientCallbackMethod.GAME_CHOOSE_CHOICE) {
+            return maybeAnswerManaColor(action, source);
+        }
+        if (action.method() != ClientCallbackMethod.GAME_CHOOSE_ABILITY) {
+            processorState.interactionState().endPayment();
+        }
         if (action.method() != ClientCallbackMethod.GAME_TARGET
                 && action.method() != ClientCallbackMethod.GAME_CHOOSE_ABILITY) {
             return NonDecisionActionStatus.NOT_HANDLED;
@@ -1409,7 +1415,181 @@ public final class BridgeDecisionFlowService {
                 : NonDecisionActionStatus.NOT_HANDLED;
         }
 
-        return NonDecisionActionStatus.NOT_HANDLED;
+        return maybeAnswerManaAbility(action, picker, source);
+    }
+
+    /** Magic Steve: XMage asks which of a land's mana abilities to use for the tap the payment solver just made. */
+    private NonDecisionActionStatus maybeAnswerManaAbility(PendingAction action, AbilityPickerView picker, String source) {
+        ManaPaymentSolver.Step step = processorState.interactionState().paymentStep();
+        if (step == null || step.ability() == null) {
+            return NonDecisionActionStatus.NOT_HANDLED;
+        }
+        Set<ManaPaymentSolver.Color> landTypes = myLandTypes(processorState.gameState().lastGameView());
+        UUID selected = null;
+        for (Map.Entry<UUID, String> choice : picker.getChoices().entrySet()) {
+            ManaPaymentSolver.Ability offered = ManaPaymentSolver.read(BridgePromptFormatting.stripHtml(choice.getValue()), landTypes);
+            if (offered == null) {
+                // Eldrazi Temple's {C}{C} was planned only if it can be spent here; anything else unreadable isn't the plan.
+                offered = ManaPaymentSolver.read(ELDRAZI_PICK.matcher(BridgePromptFormatting.stripHtml(choice.getValue())).replaceFirst("."), landTypes);
+            }
+            if (selected == null && step.ability().sameAs(offered)) {
+                selected = choice.getKey();
+            }
+        }
+        if (selected == null) {
+            return NonDecisionActionStatus.NOT_HANDLED;
+        }
+        if (!clearPendingActionIfCurrent(action)) {
+            return NonDecisionActionStatus.CHANGED;
+        }
+        logger.info("[" + username + "] " + source + ": payment uses " + step.ability().text());
+        sendUuidOrDie(action.gameId(), selected, "auto GAME_CHOOSE_ABILITY payment");
+        return NonDecisionActionStatus.AUTO_HANDLED;
+    }
+
+    private static final Pattern ELDRAZI_PICK = Pattern.compile("\\.\\s+Spend this mana.*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MANA_QUESTION = Pattern.compile("color of mana to add|pick a mana type", Pattern.CASE_INSENSITIVE);
+
+    /** Magic Steve: "Select a color of mana" in the middle of a payment, answered when what is owed decides it. */
+    private NonDecisionActionStatus maybeAnswerManaColor(PendingAction action, String source) {
+        String owed = processorState.interactionState().owedCost();
+        Choice choice = action.data() instanceof GameClientMessage message ? message.getChoice() : null;
+        if (owed == null || choice == null || !MANA_QUESTION.matcher(String.valueOf(action.message())).find()) {
+            return NonDecisionActionStatus.NOT_HANDLED;
+        }
+        var answers = new java.util.LinkedHashMap<ManaPaymentSolver.Color, String>();
+        int offered = 0;
+        if (choice.isKeyChoice()) {
+            for (Map.Entry<String, String> entry : choice.getKeyChoices().entrySet()) {
+                offered++;
+                answers.put(ManaPaymentSolver.color(entry.getValue()), entry.getKey());
+            }
+        } else {
+            for (String name : choice.getChoices()) {
+                offered++;
+                answers.put(ManaPaymentSolver.color(name), name);
+            }
+        }
+        if (answers.isEmpty() || answers.containsKey(null) || answers.size() != offered) {
+            return NonDecisionActionStatus.NOT_HANDLED;   // some other question
+        }
+        ManaPaymentSolver.Color color = ManaPaymentSolver.colorFor(
+            processorState.interactionState().paymentStep(), owed, answers.keySet());
+        if (color == null) {
+            return NonDecisionActionStatus.NOT_HANDLED;
+        }
+        if (!clearPendingActionIfCurrent(action)) {
+            return NonDecisionActionStatus.CHANGED;
+        }
+        logger.info("[" + username + "] " + source + ": payment of " + owed + " makes " + color);
+        sendStringOrDie(action.gameId(), answers.get(color), "auto GAME_CHOOSE_CHOICE payment");
+        return NonDecisionActionStatus.AUTO_HANDLED;
+    }
+
+    private static Set<ManaPaymentSolver.Color> myLandTypes(GameView gameView) {
+        var rules = new ArrayList<String>();
+        PlayerView me = gameView == null ? null : gameView.getMyPlayer();
+        if (me != null) {
+            for (PermanentView permanent : me.getBattlefield().values()) {
+                if (permanent.isLand() && permanent.getRules() != null) {
+                    rules.addAll(permanent.getRules());
+                }
+            }
+        }
+        return ManaPaymentSolver.landTypes(rules);
+    }
+
+    /**
+     * Magic Steve: take the next tap of a payment that covers everything still owed. False when there is no such plan or
+     * something can't be read; the older land-by-land payment then runs as before.
+     */
+    private boolean payFromPlan(UUID gameId, GameView gameView, String messageText, UUID payingForId) {
+        BridgeInteractionState state = processorState.interactionState();
+        ManaPaymentSolver.Step before = state.paymentStep();
+        String owed = ManaPaymentSolver.owed(messageText);
+        state.startPaymentStep(owed, null);
+        PlayerView me = gameView == null ? null : gameView.getMyPlayer();
+        PlayableObjectsList playable = gameView == null ? null : gameView.getCanPlayObjects();
+        if (owed == null || me == null || playable == null) {
+            return false;
+        }
+        ManaPaymentSolver.Step step;
+        if (before != null && before.feeder() != null && payingForId != null && payingForId.toString().equals(before.sourceId())) {
+            step = before.feeder();   // the filter land's own cost: the land set aside for it
+        } else {
+            CardView spell = payingForId == null ? null : processorServices.viewLocator().findCardViewById(payingForId, gameView);
+            if (spell == null) {
+                // The prompt carries the card's id; on the stack the spell has its own, so it is found by name.
+                String shown = BridgePromptFormatting.stripHtml(messageText);
+                spell = gameView.getStack().values().stream().filter(card -> ManaPaymentSolver.isFor(shown, card.getName())).findFirst().orElse(null);
+            }
+            if (spell != null && ManaPaymentSolver.caresAboutColors(spell.getRules())) {
+                state.endPayment();   // which colors to spend is the pilot's choice
+                return false;
+            }
+            boolean eldrazi = spell != null && spell.getColor() != null && spell.getColor().isColorless()
+                && spell.getSubTypes().contains(mage.constants.SubType.ELDRAZI);
+            var sources = new ArrayList<ManaPaymentSolver.Source>();
+            for (Map.Entry<UUID, PlayableObjectStats> entry : playable.getObjects().entrySet()) {
+                List<String> abilities = entry.getValue().getAllManaAbilityNames().stream().map(BridgePromptFormatting::stripHtml).toList();
+                if (entry.getKey().equals(payingForId) || abilities.isEmpty()) {
+                    continue;
+                }
+                PermanentView permanent = me.getBattlefield().get(entry.getKey());
+                if (permanent == null) {
+                    logger.info("[" + username + "] Payment: no plan, mana from outside the battlefield: " + abilities);
+                    return false;
+                }
+                sources.add(new ManaPaymentSolver.Source(entry.getKey().toString(), abilities.stream()
+                    .map(text -> ManaPaymentSolver.whole(text, permanent.getRules(), permanent.getName()))
+                    .map(text -> eldrazi ? ManaPaymentSolver.eldraziMana(text) : text).toList(), permanent.isCreature()));
+            }
+            var pool = new ArrayList<ManaPaymentSolver.Color>();
+            ManaPoolView floating = getMyManaPoolView(gameView);
+            for (ManaPaymentSolver.Color color : ManaPaymentSolver.Color.values()) {
+                for (int i = 0; i < getManaPoolCount(floating, poolType(color)); i++) {
+                    pool.add(color);
+                }
+            }
+            step = ManaPaymentSolver.next(owed, sources, pool, myLandTypes(gameView));
+            if (step == null) {
+                logger.info("[" + username + "] Payment: no plan for " + owed + " from " + sources + ", floating " + pool);
+            }
+        }
+        if (step == null || !state.tryPayment(payingForId + " " + owed + " " + step.sourceId() + " " + step.color())) {
+            return false;
+        }
+        if (step.sourceId() == null) {
+            UUID manaPlayerId = getManaPoolPlayerId(gameId, gameView);
+            if (manaPlayerId == null) {
+                return false;
+            }
+            logger.info("[" + username + "] Payment: \"" + messageText + "\" -> floating " + step.color());
+            sendManaTypeOrDie(gameId, manaPlayerId, poolType(step.color()), "manaAuto:payment_pool");
+            return true;
+        }
+        UUID sourceId = UUID.fromString(step.sourceId());
+        PlayableObjectStats stats = playable.getObjects().get(sourceId);
+        if (stats == null || stats.getAllManaAbilityNames().isEmpty()) {
+            return false;
+        }
+        state.startPaymentStep(owed, step);
+        state.resetPoolManaTracking();
+        logger.info("[" + username + "] Payment: \"" + messageText + "\" -> tapping " + step.sourceId().substring(0, 8)
+            + " for " + (step.color() == null ? step.ability().made() : step.color()));
+        sendUuidOrDie(gameId, sourceId, "manaAuto:payment_tap");
+        return true;
+    }
+
+    private static ManaType poolType(ManaPaymentSolver.Color color) {
+        return switch (color) {
+            case W -> ManaType.WHITE;
+            case U -> ManaType.BLUE;
+            case B -> ManaType.BLACK;
+            case R -> ManaType.RED;
+            case G -> ManaType.GREEN;
+            case C -> ManaType.COLORLESS;
+        };
     }
 
     private void logChoiceOutOfRangeDiagnostic(
@@ -1864,6 +2044,10 @@ public final class BridgeDecisionFlowService {
                 logger.warn("[" + username + "] Mana plan: exhausted with pips remaining, cancelling spell (auto_tap=false)");
                 return cancelSpellFromBadManaPlan(gameId, payingForId);
             }
+        }
+
+        if (payFromPlan(gameId, gameView, messageText, payingForId)) {
+            return true;
         }
 
         PlayableObjectsList playable = gameView != null ? gameView.getCanPlayObjects() : null;
