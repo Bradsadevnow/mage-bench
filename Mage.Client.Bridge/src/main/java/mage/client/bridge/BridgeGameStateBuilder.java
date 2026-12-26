@@ -113,6 +113,9 @@ public final class BridgeGameStateBuilder {
                     }
                     if (perm.isCreature()) {
                         permInfo.put("summoning_sick", perm.hasSummoningSickness());
+                        if (perm.getColor() != null) {
+                            permInfo.put("colors", perm.getColor().toString());   // convoke: a creature pays its color
+                        }
                     }
                     if (perm.isToken()) {
                         permInfo.put("token", true);

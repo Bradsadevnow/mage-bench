@@ -193,6 +193,12 @@ final class ManaPaymentSolver {
 
     /** The first tap of a payment that covers `cost`, or null: it can't be paid from what is readable here. */
     static Step next(String cost, List<Source> sources, List<Color> pool, Set<Color> landTypes) {
+        List<Step> steps = plan(cost, sources, pool, landTypes);
+        return steps == null ? null : steps.get(0);
+    }
+
+    /** Every tap of that payment, in the order to make them, or null. */
+    static List<Step> plan(String cost, List<Source> sources, List<Color> pool, Set<Color> landTypes) {
         Owed owed = Owed.parse(cost);
         if (owed == null) {
             return null;
@@ -239,9 +245,9 @@ final class ManaPaymentSolver {
         }
         // Spend floating mana first, then the least flexible sources, so each later choice has the fewest ways to go wrong.
         return search.best.stream()
-            .min(Comparator.comparingInt((Use use) -> use.option().ability() == null ? 0 : 1)
+            .sorted(Comparator.comparingInt((Use use) -> use.option().ability() == null ? 0 : 1)
                 .thenComparingInt(use -> use.option().price()))
-            .map(Use::step).orElse(null);
+            .map(Use::step).toList();
     }
 
     /**

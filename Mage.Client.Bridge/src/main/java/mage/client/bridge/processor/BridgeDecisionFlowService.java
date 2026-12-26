@@ -1273,9 +1273,9 @@ public final class BridgeDecisionFlowService {
     }
 
     private NonDecisionActionStatus maybeAutoHandleNonDecisionAction(PendingAction action, String source) {
-        NonDecisionActionStatus improvised = maybeAnswerImprovise(action, source);
-        if (improvised != NonDecisionActionStatus.NOT_HANDLED) {
-            return improvised;
+        NonDecisionActionStatus special = maybeAnswerSpecialPayment(action, source);
+        if (special != NonDecisionActionStatus.NOT_HANDLED) {
+            return special;
         }
         if (action.method() == ClientCallbackMethod.GAME_PLAY_MANA
                 || action.method() == ClientCallbackMethod.GAME_PLAY_XMANA) {
@@ -1423,63 +1423,106 @@ public final class BridgeDecisionFlowService {
     }
 
     /**
-     * Magic Steve: after "special", XMage asks which special payment and then which artifacts, one at a time. Answered
-     * from the plan payFromPlan made; any other prompt means it is over.
+     * Magic Steve: after "special", XMage asks which special payment, then what to give for it one at a time, and for
+     * convoke sometimes a color. Answered from the plan payFromPlan made; any other prompt means it is over.
      */
-    private NonDecisionActionStatus maybeAnswerImprovise(PendingAction action, String source) {
+    private NonDecisionActionStatus maybeAnswerSpecialPayment(PendingAction action, String source) {
         BridgeInteractionState state = processorState.interactionState();
-        List<UUID> left = state.improvise();
-        if (left == null) {
+        BridgeInteractionState.Special special = state.special();
+        if (special == null) {
             return NonDecisionActionStatus.NOT_HANDLED;
         }
+        String keyword = special.kind().keyword;
+        String prompt = String.valueOf(action.message()).toLowerCase(java.util.Locale.ROOT);
         if (action.method() == ClientCallbackMethod.GAME_CHOOSE_ABILITY) {
             Map<UUID, String> choices = ((AbilityPickerView) action.data()).getChoices();
             UUID selected = choices == null ? null : choices.entrySet().stream()
-                .filter(entry -> entry.getValue() != null && entry.getValue().toLowerCase(java.util.Locale.ROOT).contains("improvise"))
+                .filter(entry -> entry.getValue() != null && entry.getValue().toLowerCase(java.util.Locale.ROOT).contains(keyword))
                 .map(Map.Entry::getKey).findFirst().orElse(null);
             if (!clearPendingActionIfCurrent(action)) {
                 return NonDecisionActionStatus.CHANGED;
             }
             if (selected == null) {
-                logger.warn("[" + username + "] " + source + ": improvise wasn't offered: " + choices);
-                state.setImprovise(null);
+                logger.warn("[" + username + "] " + source + ": " + keyword + " wasn't offered: " + choices);
+                state.setSpecial(null);
             }
-            sendUuidOrDie(action.gameId(), selected, "auto GAME_CHOOSE_ABILITY improvise");
+            sendUuidOrDie(action.gameId(), selected, "auto GAME_CHOOSE_ABILITY " + keyword);
             return NonDecisionActionStatus.AUTO_HANDLED;
         }
-        if (action.method() == ClientCallbackMethod.GAME_TARGET
-                && String.valueOf(action.message()).toLowerCase(java.util.Locale.ROOT).contains("improvise")) {
+        if (action.method() == ClientCallbackMethod.GAME_TARGET && prompt.contains(special.kind().prompt)) {
             Set<UUID> targets = findValidTargets((GameClientMessage) action.data());
             if (!clearPendingActionIfCurrent(action)) {
                 return NonDecisionActionStatus.CHANGED;
             }
-            while (!left.isEmpty()) {
-                UUID artifact = left.remove(0);
-                if (targets != null && targets.contains(artifact)) {
-                    logger.info("[" + username + "] " + source + ": improvise taps " + artifact.toString().substring(0, 8));
-                    sendUuidOrDie(action.gameId(), artifact, "auto GAME_TARGET improvise");
+            while (!special.left().isEmpty()) {
+                UUID given = special.left().remove(0);
+                if (targets != null && targets.contains(given)) {
+                    logger.info("[" + username + "] " + source + ": " + keyword + " uses " + given.toString().substring(0, 8));
+                    sendUuidOrDie(action.gameId(), given, "auto GAME_TARGET " + keyword);
                     return NonDecisionActionStatus.AUTO_HANDLED;
                 }
             }
-            state.setImprovise(null);
-            sendBooleanOrDie(action.gameId(), false, "auto GAME_TARGET improvise done");
+            state.setSpecial(null);
+            sendBooleanOrDie(action.gameId(), false, "auto GAME_TARGET " + keyword + " done");
             return NonDecisionActionStatus.AUTO_HANDLED;
         }
-        state.setImprovise(null);
+        if (action.method() == ClientCallbackMethod.GAME_CHOOSE_CHOICE && prompt.contains("mana color to reduce")
+                && action.data() instanceof GameClientMessage message && message.getChoice() != null) {
+            String answer = message.getChoice().getChoices().stream()
+                .filter(name -> ManaPaymentSolver.color(name) == special.color()).findFirst().orElse(null);
+            if (answer != null) {
+                if (!clearPendingActionIfCurrent(action)) {
+                    return NonDecisionActionStatus.CHANGED;
+                }
+                sendStringOrDie(action.gameId(), answer, "auto GAME_CHOOSE_CHOICE " + keyword);
+                return NonDecisionActionStatus.AUTO_HANDLED;
+            }
+        }
+        state.setSpecial(null);
         return NonDecisionActionStatus.NOT_HANDLED;
     }
 
-    /** His untapped artifacts, for improvise. */
-    private static List<ImprovisePayment.Artifact> untappedArtifacts(PlayerView me) {
-        var artifacts = new ArrayList<ImprovisePayment.Artifact>();
+    /** What he could give for this kind of payment: untapped artifacts or creatures, or the cards in his graveyard. */
+    private static List<AlternatePayment.Helper> helpers(AlternatePayment.Kind kind, PlayerView me, CardView spell) {
+        var helpers = new ArrayList<AlternatePayment.Helper>();
+        if (kind == AlternatePayment.Kind.DELVE) {
+            boolean countsSpells = spell.getRules().stream().anyMatch(r -> r != null && r.contains("instant and sorcery card exiled with it"));
+            for (Map.Entry<UUID, CardView> entry : me.getGraveyard().entrySet()) {
+                CardView card = entry.getValue();
+                boolean instant = card.getCardTypes().contains(CardType.INSTANT) || card.getCardTypes().contains(CardType.SORCERY);
+                int order = countsSpells && instant ? 0 : card.getCardTypes().contains(CardType.CREATURE) ? 3 : card.isLand() ? 1 : 2;
+                helpers.add(new AlternatePayment.Helper(entry.getKey().toString(), AlternatePayment.usableFromGraveyard(card.getRules()), order));
+            }
+            return helpers;
+        }
         for (Map.Entry<UUID, PermanentView> entry : me.getBattlefield().entrySet()) {
             PermanentView permanent = entry.getValue();
-            if (!permanent.isTapped() && permanent.getCardTypes().contains(CardType.ARTIFACT)) {
-                boolean taps = permanent.getRules() != null && permanent.getRules().stream().anyMatch(r -> r != null && r.contains("{T}"));
-                artifacts.add(new ImprovisePayment.Artifact(entry.getKey().toString(), permanent.isCreature(), taps));
+            if (permanent.isTapped() || !permanent.getCardTypes().contains(kind == AlternatePayment.Kind.CONVOKE ? CardType.CREATURE : CardType.ARTIFACT)) {
+                continue;
             }
+            if (kind == AlternatePayment.Kind.IMPROVISE) {
+                boolean taps = permanent.getRules() != null && permanent.getRules().stream().anyMatch(r -> r != null && r.contains("{T}"));
+                helpers.add(new AlternatePayment.Helper(entry.getKey().toString(), permanent.isCreature(), taps ? 1 : 0));
+                continue;
+            }
+            int power;
+            try {
+                power = Integer.parseInt(permanent.getPower());
+            } catch (NumberFormatException e) {
+                power = 0;
+            }
+            var colors = new java.util.HashSet<ManaPaymentSolver.Color>();
+            mage.ObjectColor color = permanent.getColor();
+            if (color != null) {
+                if (color.isWhite()) colors.add(ManaPaymentSolver.Color.W);
+                if (color.isBlue()) colors.add(ManaPaymentSolver.Color.U);
+                if (color.isBlack()) colors.add(ManaPaymentSolver.Color.B);
+                if (color.isRed()) colors.add(ManaPaymentSolver.Color.R);
+                if (color.isGreen()) colors.add(ManaPaymentSolver.Color.G);
+            }
+            helpers.add(new AlternatePayment.Helper(entry.getKey().toString(), false, power, colors));
         }
-        return artifacts;
+        return helpers;
     }
 
     /** Magic Steve: XMage asks which of a land's mana abilities to use for the tap the payment solver just made. */
@@ -1615,19 +1658,21 @@ public final class BridgeDecisionFlowService {
                     pool.add(color);
                 }
             }
-            ImprovisePayment.Plan improvise = spell != null && ImprovisePayment.has(spell.getRules())
-                ? ImprovisePayment.next(owed, sources, untappedArtifacts(me), pool, myLandTypes(gameView)) : null;
-            if (improvise != null && improvise.step() == null) {
-                if (!gameView.getSpecial() || !state.tryPayment(payingForId + " " + owed + " improvise")) {
+            AlternatePayment.Kind kind = spell == null ? null : AlternatePayment.of(spell.getRules());
+            AlternatePayment.Plan plan = kind == null ? null
+                : AlternatePayment.next(kind, owed, sources, helpers(kind, me, spell), pool, myLandTypes(gameView));
+            if (plan != null && plan.step() == null) {
+                if (!gameView.getSpecial() || !state.tryPayment(payingForId + " " + owed + " " + kind)) {
                     return false;
                 }
-                logger.info("[" + username + "] Payment: \"" + messageText + "\" -> improvise with " + improvise.artifacts().size() + " artifacts");
+                logger.info("[" + username + "] Payment: \"" + messageText + "\" -> " + kind.keyword + " with " + plan.give().size());
                 state.resetPoolManaTracking();
-                state.setImprovise(improvise.artifacts().stream().map(UUID::fromString).toList());
-                sendStringOrDie(gameId, "special", "manaAuto:improvise");
+                state.setSpecial(new BridgeInteractionState.Special(kind,
+                    new ArrayList<>(plan.give().stream().map(UUID::fromString).toList()), plan.color()));
+                sendStringOrDie(gameId, "special", "manaAuto:" + kind.keyword);
                 return true;
             }
-            step = improvise != null ? improvise.step() : ManaPaymentSolver.next(owed, sources, pool, myLandTypes(gameView));
+            step = plan != null ? plan.step() : ManaPaymentSolver.next(owed, sources, pool, myLandTypes(gameView));
             if (step == null) {
                 logger.info("[" + username + "] Payment: no plan for " + owed + " from " + sources + ", floating " + pool);
             }
