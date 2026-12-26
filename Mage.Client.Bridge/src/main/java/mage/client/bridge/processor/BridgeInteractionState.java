@@ -21,6 +21,8 @@ public final class BridgeInteractionState {
     private String owedCost = null;
     private ManaPaymentSolver.Step paymentStep = null;
     private final Map<String, Integer> paymentTries = new HashMap<>();
+    /** Artifacts still to tap for improvise, once XMage has been told; null: none under way. */
+    private List<UUID> improvise = null;
     private int lastTurnNumber = -1;
     private int interactionsThisTurn = 0;
     private int maxInteractionsPerTurn = 25;
@@ -86,6 +88,14 @@ public final class BridgeInteractionState {
     public void endPayment() {
         owedCost = null;
         paymentStep = null;
+    }
+
+    public List<UUID> improvise() {
+        return improvise;
+    }
+
+    public void setImprovise(List<UUID> artifacts) {
+        improvise = artifacts == null ? null : new ArrayList<>(artifacts);
     }
 
     /** True while the same tap for the same debt hasn't been tried more than twice this turn, so a plan can't loop. */
@@ -159,6 +169,7 @@ public final class BridgeInteractionState {
     public void resetRuntimeState() {
         failedManaCasts.clear();
         paymentTries.clear();
+        improvise = null;
         endPayment();
         resetPoolManaTracking();
         clearManaPlan();

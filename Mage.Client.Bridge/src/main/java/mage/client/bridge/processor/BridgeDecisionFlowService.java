@@ -1273,6 +1273,10 @@ public final class BridgeDecisionFlowService {
     }
 
     private NonDecisionActionStatus maybeAutoHandleNonDecisionAction(PendingAction action, String source) {
+        NonDecisionActionStatus improvised = maybeAnswerImprovise(action, source);
+        if (improvised != NonDecisionActionStatus.NOT_HANDLED) {
+            return improvised;
+        }
         if (action.method() == ClientCallbackMethod.GAME_PLAY_MANA
                 || action.method() == ClientCallbackMethod.GAME_PLAY_XMANA) {
             return maybeAutoHandlePendingManaAction(action, source);
@@ -1418,6 +1422,66 @@ public final class BridgeDecisionFlowService {
         return maybeAnswerManaAbility(action, picker, source);
     }
 
+    /**
+     * Magic Steve: after "special", XMage asks which special payment and then which artifacts, one at a time. Answered
+     * from the plan payFromPlan made; any other prompt means it is over.
+     */
+    private NonDecisionActionStatus maybeAnswerImprovise(PendingAction action, String source) {
+        BridgeInteractionState state = processorState.interactionState();
+        List<UUID> left = state.improvise();
+        if (left == null) {
+            return NonDecisionActionStatus.NOT_HANDLED;
+        }
+        if (action.method() == ClientCallbackMethod.GAME_CHOOSE_ABILITY) {
+            Map<UUID, String> choices = ((AbilityPickerView) action.data()).getChoices();
+            UUID selected = choices == null ? null : choices.entrySet().stream()
+                .filter(entry -> entry.getValue() != null && entry.getValue().toLowerCase(java.util.Locale.ROOT).contains("improvise"))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+            if (!clearPendingActionIfCurrent(action)) {
+                return NonDecisionActionStatus.CHANGED;
+            }
+            if (selected == null) {
+                logger.warn("[" + username + "] " + source + ": improvise wasn't offered: " + choices);
+                state.setImprovise(null);
+            }
+            sendUuidOrDie(action.gameId(), selected, "auto GAME_CHOOSE_ABILITY improvise");
+            return NonDecisionActionStatus.AUTO_HANDLED;
+        }
+        if (action.method() == ClientCallbackMethod.GAME_TARGET
+                && String.valueOf(action.message()).toLowerCase(java.util.Locale.ROOT).contains("improvise")) {
+            Set<UUID> targets = findValidTargets((GameClientMessage) action.data());
+            if (!clearPendingActionIfCurrent(action)) {
+                return NonDecisionActionStatus.CHANGED;
+            }
+            while (!left.isEmpty()) {
+                UUID artifact = left.remove(0);
+                if (targets != null && targets.contains(artifact)) {
+                    logger.info("[" + username + "] " + source + ": improvise taps " + artifact.toString().substring(0, 8));
+                    sendUuidOrDie(action.gameId(), artifact, "auto GAME_TARGET improvise");
+                    return NonDecisionActionStatus.AUTO_HANDLED;
+                }
+            }
+            state.setImprovise(null);
+            sendBooleanOrDie(action.gameId(), false, "auto GAME_TARGET improvise done");
+            return NonDecisionActionStatus.AUTO_HANDLED;
+        }
+        state.setImprovise(null);
+        return NonDecisionActionStatus.NOT_HANDLED;
+    }
+
+    /** His untapped artifacts, for improvise. */
+    private static List<ImprovisePayment.Artifact> untappedArtifacts(PlayerView me) {
+        var artifacts = new ArrayList<ImprovisePayment.Artifact>();
+        for (Map.Entry<UUID, PermanentView> entry : me.getBattlefield().entrySet()) {
+            PermanentView permanent = entry.getValue();
+            if (!permanent.isTapped() && permanent.getCardTypes().contains(CardType.ARTIFACT)) {
+                boolean taps = permanent.getRules() != null && permanent.getRules().stream().anyMatch(r -> r != null && r.contains("{T}"));
+                artifacts.add(new ImprovisePayment.Artifact(entry.getKey().toString(), permanent.isCreature(), taps));
+            }
+        }
+        return artifacts;
+    }
+
     /** Magic Steve: XMage asks which of a land's mana abilities to use for the tap the payment solver just made. */
     private NonDecisionActionStatus maybeAnswerManaAbility(PendingAction action, AbilityPickerView picker, String source) {
         ManaPaymentSolver.Step step = processorState.interactionState().paymentStep();
@@ -1551,7 +1615,19 @@ public final class BridgeDecisionFlowService {
                     pool.add(color);
                 }
             }
-            step = ManaPaymentSolver.next(owed, sources, pool, myLandTypes(gameView));
+            ImprovisePayment.Plan improvise = spell != null && ImprovisePayment.has(spell.getRules())
+                ? ImprovisePayment.next(owed, sources, untappedArtifacts(me), pool, myLandTypes(gameView)) : null;
+            if (improvise != null && improvise.step() == null) {
+                if (!gameView.getSpecial() || !state.tryPayment(payingForId + " " + owed + " improvise")) {
+                    return false;
+                }
+                logger.info("[" + username + "] Payment: \"" + messageText + "\" -> improvise with " + improvise.artifacts().size() + " artifacts");
+                state.resetPoolManaTracking();
+                state.setImprovise(improvise.artifacts().stream().map(UUID::fromString).toList());
+                sendStringOrDie(gameId, "special", "manaAuto:improvise");
+                return true;
+            }
+            step = improvise != null ? improvise.step() : ManaPaymentSolver.next(owed, sources, pool, myLandTypes(gameView));
             if (step == null) {
                 logger.info("[" + username + "] Payment: no plan for " + owed + " from " + sources + ", floating " + pool);
             }
