@@ -1360,6 +1360,23 @@ public final class BridgeDecisionFlowService {
             : NonDecisionActionStatus.NOT_HANDLED;
     }
 
+    /**
+     * Magic Steve: a mana plan answers only the question its own tap raises, "which of this source's mana abilities".
+     * A plan is kept after it pays, and it used to answer every ability question with the first option: Spymaster's
+     * Vault tapped for mana instead of conniving, and Shambling Ghast's mode was never asked (2026-12-27, game 2).
+     */
+    private boolean manaPlanAnswers(Map<UUID, String> choices) {
+        BridgeInteractionState state = processorState.interactionState();
+        if (state.manaPlan() == null) {
+            return false;
+        }
+        return choices.size() == 1
+            || state.manaPlanTapPending() && choices.values().stream()
+                .anyMatch(text -> text != null && ADDS_MANA.matcher(BridgePromptFormatting.stripHtml(text)).find());
+    }
+
+    private static final Pattern ADDS_MANA = Pattern.compile("\\badds?\\b", Pattern.CASE_INSENSITIVE);
+
     private NonDecisionActionStatus maybeAutoHandleGameChooseAbility(PendingAction action, String source) {
         AbilityPickerView picker = (AbilityPickerView) action.data();
         Map<UUID, String> choices = picker.getChoices();
@@ -1376,7 +1393,7 @@ public final class BridgeDecisionFlowService {
                 : NonDecisionActionStatus.NOT_HANDLED;
         }
 
-        if (processorState.interactionState().manaPlan() != null) {
+        if (manaPlanAnswers(choices)) {
             if (clearPendingActionIfCurrent(action)) {
                 Integer abilityIdx = processorState.interactionState().consumeManaPlanAbilityIndex();
                 UUID selected;

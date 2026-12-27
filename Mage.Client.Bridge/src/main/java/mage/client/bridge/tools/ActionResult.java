@@ -90,6 +90,9 @@ public class ActionResult {
         conditional = "action_pending")
     public Integer land_drops_used;
 
+    @ResultField(description = "Cards revealed to everyone while this is asked: from (the effect) and cards (names)")
+    public List<Map<String, Object>> revealed;
+
     @ResultField(description = "Pre-declared attackers",
         conditional = "action_pending")
     public List<Map<String, Object>> already_attacking;

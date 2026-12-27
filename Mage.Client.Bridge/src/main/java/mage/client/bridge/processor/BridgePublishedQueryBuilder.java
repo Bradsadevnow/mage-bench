@@ -22,6 +22,7 @@ import mage.view.GameView;
 import mage.view.ManaPoolView;
 import mage.view.PermanentView;
 import mage.view.PlayerView;
+import mage.view.RevealedView;
 
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -98,6 +99,7 @@ public final class BridgePublishedQueryBuilder {
             result.untapped_lands = projectedActionContext.untappedLands();
             result.land_drops_used = projectedActionContext.landDropsUsed();
         }
+        result.revealed = revealed(gameView);
 
         ClientCallbackMethod method = action.method();
         Object data = action.data();
@@ -121,6 +123,29 @@ public final class BridgePublishedQueryBuilder {
         }
 
         return new BridgeBuiltActionChoices(result, backingChoices);
+    }
+
+    /** Magic Steve: cards shown to everyone while this is asked. Thoughtseize's choices are only the cards it can take. */
+    static List<Map<String, Object>> revealed(GameView gameView) {
+        if (gameView == null || gameView.getRevealed() == null) {
+            return null;
+        }
+        var shown = new ArrayList<Map<String, Object>>();
+        for (RevealedView view : gameView.getRevealed()) {
+            if (view.getCards() == null || view.getCards().isEmpty()) {
+                continue;
+            }
+            var names = new ArrayList<String>();
+            for (CardView card : view.getCards().values()) {
+                names.add(BridgePromptFormatting.stripHtml(card.getDisplayName()));
+            }
+            names.sort(null);
+            var entry = new LinkedHashMap<String, Object>();
+            entry.put("from", BridgePromptFormatting.stripHtml(view.getName()));
+            entry.put("cards", List.copyOf(names));
+            shown.add(entry);
+        }
+        return shown.isEmpty() ? null : shown;
     }
 
     public BridgeProjectedActionContext buildProjectedActionContext(

@@ -1,6 +1,7 @@
 package mage.client.bridge;
 
 import mage.constants.CardType;
+import mage.constants.SubType;
 import mage.players.PlayableObjectsList;
 import mage.view.CardView;
 import mage.view.CombatGroupView;
@@ -99,6 +100,11 @@ public final class BridgeGameStateBuilder {
                     if (perm.isCreature()) {
                         permInfo.put("power", perm.getPower());
                         permInfo.put("toughness", perm.getToughness());
+                    }
+                    // Magic Steve: a Vehicle is no creature until it is crewed; its size then, kept apart from power/toughness.
+                    if (!perm.isCreature() && perm.getSubTypes() != null && perm.getSubTypes().contains(SubType.VEHICLE)
+                            && perm.getPower() != null && !perm.getPower().isEmpty()) {
+                        permInfo.put("crewed_size", perm.getPower() + "/" + perm.getToughness());
                     }
                     if (perm.isPlaneswalker()) {
                         String loyalty = perm.getLoyalty();

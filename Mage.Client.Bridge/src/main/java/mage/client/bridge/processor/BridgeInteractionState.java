@@ -17,6 +17,8 @@ public final class BridgeInteractionState {
     private List<BridgeManaPlanEntry> manaPlan = null;
     private Integer manaPlanAbilityIndex = null;
     private boolean manaPlanAutoTapFallback = true;
+    // Magic Steve: the plan just tapped a source, so XMage may ask which of its mana abilities to use.
+    private boolean manaPlanTapPending = false;
     // Magic Steve: the payment under way (see ManaPaymentSolver).
     private String owedCost = null;
     private ManaPaymentSolver.Step paymentStep = null;
@@ -129,12 +131,14 @@ public final class BridgeInteractionState {
         this.manaPlan = manaPlan == null ? null : new ArrayList<>(manaPlan);
         this.manaPlanAutoTapFallback = autoTapFallback;
         this.manaPlanAbilityIndex = null;
+        this.manaPlanTapPending = false;
     }
 
     public void clearManaPlan() {
         manaPlan = null;
         manaPlanAbilityIndex = null;
         manaPlanAutoTapFallback = true;
+        manaPlanTapPending = false;
     }
 
     public Integer manaPlanAbilityIndex() {
@@ -143,11 +147,17 @@ public final class BridgeInteractionState {
 
     public void setManaPlanAbilityIndex(Integer manaPlanAbilityIndex) {
         this.manaPlanAbilityIndex = manaPlanAbilityIndex;
+        this.manaPlanTapPending = true;
+    }
+
+    public boolean manaPlanTapPending() {
+        return manaPlanTapPending;
     }
 
     public Integer consumeManaPlanAbilityIndex() {
         Integer abilityIndex = manaPlanAbilityIndex;
         manaPlanAbilityIndex = null;
+        manaPlanTapPending = false;
         return abilityIndex;
     }
 

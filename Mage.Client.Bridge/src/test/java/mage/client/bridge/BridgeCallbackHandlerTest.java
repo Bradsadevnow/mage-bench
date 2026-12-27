@@ -5060,4 +5060,90 @@ class BridgeCallbackHandlerTest {
         assertThat(handler.closeOwnedTable()).isFalse();
         assertThat(removed).containsExactly(tableId);
     }
+
+    /** Answers yes to a question, then XMage asks an ability question while a mana plan is kept. Returns what was sent for it. */
+    private static List<Object> askAbilityWithPlan(boolean planJustTapped, String... texts) throws Exception {
+        BridgeMageClient client = new BridgeMageClient("TestPlayer");
+        BridgeCallbackHandler handler = client.getCallbackHandler();
+        UUID gameId = UUID.randomUUID();
+        var choices = new LinkedHashMap<UUID, String>();
+        for (String text : texts) {
+            choices.put(UUID.randomUUID(), text);
+        }
+        AbilityPickerView picker = new AbilityPickerView(gameView(31), choices, "Choose mode");
+        GameView askView = gameView(30);
+        List<Object> sent = new ArrayList<>();
+        addActiveGame(handler, gameId);
+        setField(handler, "currentGameId", gameId);
+        setField(handler, "lastGameView", askView);
+        client.setSession((Session) Proxy.newProxyInstance(Session.class.getClassLoader(), new Class<?>[]{Session.class},
+            (proxy, method, args) -> {
+                if ("sendPlayerBoolean".equals(method.getName())) {
+                    enqueueCallback(handler, ClientCallbackMethod.GAME_CHOOSE_ABILITY, gameId, picker);
+                    return true;
+                }
+                if ("sendPlayerUUID".equals(method.getName())) {
+                    sent.add(choices.get(args[1]));
+                    enqueueCallback(handler, ClientCallbackMethod.GAME_SELECT, gameId, new GameClientMessage(
+                        gameView(32), Collections.<String, Serializable>emptyMap(), "Play spells and abilities"));
+                    return true;
+                }
+                return defaultReturnValue(method.getReturnType());
+            }));
+        var state = ((mage.client.bridge.processor.BridgeProcessorState) getField(handler, "processorState")).interactionState();
+        state.advanceTurn(askView);   // a new turn drops the plan
+        state.setManaPlan(List.of(), false);
+        if (planJustTapped) {
+            state.setManaPlanAbilityIndex(1);
+        }
+        setField(handler, "pendingAction", new PendingAction(gameId, ClientCallbackMethod.GAME_ASK,
+            new GameClientMessage(askView, Collections.<String, Serializable>emptyMap(), "Sacrifice a creature?"), "Sacrifice a creature?", 30));
+        var result = handler.chooseAction(null, null, true, null, null, null, null, null, null, null, null);
+        sent.add(0, result.action_type);
+        assertThat(state.manaPlan()).as("the plan was still kept").isNotNull();
+        return sent;
+    }
+
+    @Test
+    void aKeptManaPlanDoesNotAnswerAModeOrAbilityQuestion() throws Exception {
+        // 2026-12-27 game 2: Shambling Ghast's mode and Spymaster's Vault's ability were both answered with the first option.
+        assertThat(askAbilityWithPlan(false, "Brave the Stench", "Create a Treasure token")).containsExactly("GAME_CHOOSE_ABILITY");
+        assertThat(askAbilityWithPlan(false, "{T}: Add {B}.", "{B}, {T}: Target creature connives X")).containsExactly("GAME_CHOOSE_ABILITY");
+        // A mode question right after the last tap is still not the plan's.
+        assertThat(askAbilityWithPlan(true, "Draw a card", "Create a Treasure token")).containsExactly("GAME_CHOOSE_ABILITY");
+    }
+
+    @Test
+    void aManaPlanStillAnswersForTheSourceItTapped() throws Exception {
+        assertThat(askAbilityWithPlan(true, "{T}: Add {U}.", "{T}: Add {R}.")).containsExactly("GAME_SELECT", "{T}: Add {R}.");
+    }
+
+    @Test
+    void revealedCardsAreShownWithTheQuestion() throws Exception {
+        BridgeMageClient client = new BridgeMageClient("TestPlayer");
+        BridgeCallbackHandler handler = client.getCallbackHandler();
+        UUID gameId = UUID.randomUUID();
+        GameView view = gameView(40);
+        CardsView cards = new CardsView();
+        for (String name : List.of("Steam Vents", "Mishra's Bauble")) {
+            CardView card = (CardView) UNSAFE.allocateInstance(CardView.class);
+            setField(card, "displayName", name);
+            cards.put(UUID.randomUUID(), card);
+        }
+        var revealed = (mage.view.RevealedView) UNSAFE.allocateInstance(mage.view.RevealedView.class);
+        setField(revealed, "name", "Thoughtseize");
+        setField(revealed, "cards", cards);
+        setField(view, "revealed", List.of(revealed));
+        BridgeProcessor processor = (BridgeProcessor) getDirectField(handler, "processor");
+        BridgeDecisionState decisionState = (BridgeDecisionState) getProcessorStateField(handler, "decisionState");
+        PendingAction pending = new PendingAction(gameId, ClientCallbackMethod.GAME_TARGET, new GameClientMessage(view,
+            Collections.<String, Serializable>emptyMap(), "Select a nonland card", new CardsView(), Set.of(UUID.randomUUID(), UUID.randomUUID()), true),
+            "Select a nonland card", 40);
+        processor.submit(BridgeCommand.of(() -> {
+            decisionState.replacePendingAction(pending);
+            return null;
+        }));
+        var shown = handler.getActionChoices(null);
+        assertThat(shown.revealed).containsExactly(Map.of("from", "Thoughtseize", "cards", List.of("Mishra's Bauble", "Steam Vents")));
+    }
 }
