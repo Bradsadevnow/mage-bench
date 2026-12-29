@@ -100,6 +100,7 @@ public final class BridgePublishedQueryBuilder {
             result.land_drops_used = projectedActionContext.landDropsUsed();
         }
         result.revealed = revealed(gameView);
+        result.looked_at = projectionInputs.looked().isEmpty() ? null : projectionInputs.looked();
 
         ClientCallbackMethod method = action.method();
         Object data = action.data();
@@ -439,7 +440,15 @@ public final class BridgePublishedQueryBuilder {
                         choiceEntry.put("toughness", cardView.getToughness());
                     }
                 } else {
-                    choiceEntry.put("name", "Unknown (" + objectId.toString().substring(0, 8) + ")");
+                    // Magic Steve: XMage offers an object the view doesn't show (Tamiyo's other face, 2026-12-29). What it
+                    // would do is known even when its name isn't.
+                    var abilities = PlayableActionLabels.nonMana(abilityNames, manaNames);
+                    choiceEntry.put("name", abilities.isEmpty() ? "Unknown (" + objectId.toString().substring(0, 8) + ")"
+                        : "Not on the board shown: " + BridgePromptFormatting.stripHtml(abilities.getFirst()));
+                    if (!abilities.isEmpty()) {
+                        choiceEntry.put("action", PlayableActionLabels.action(abilities, false, true));
+                        choiceEntry.put("playable_abilities", abilities);
+                    }
                 }
 
                 choiceList.add(choiceEntry);

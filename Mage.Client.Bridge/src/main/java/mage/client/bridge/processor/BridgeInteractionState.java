@@ -19,6 +19,10 @@ public final class BridgeInteractionState {
     private boolean manaPlanAutoTapFallback = true;
     // Magic Steve: the plan just tapped a source, so XMage may ask which of its mana abilities to use.
     private boolean manaPlanTapPending = false;
+    // Magic Steve: the color the plan named for that tap ("p12:R"), or null.
+    private ManaPaymentSolver.Color manaPlanColor = null;
+    // Magic Steve: casts the player called off while paying. The first time costs nothing; the second waits for a new turn.
+    private final Set<UUID> calledOffCasts = new HashSet<>();
     // Magic Steve: the payment under way (see ManaPaymentSolver).
     private String owedCost = null;
     private ManaPaymentSolver.Step paymentStep = null;
@@ -70,6 +74,7 @@ public final class BridgeInteractionState {
         }
         lastTurnNumber = turn;
         failedManaCasts.clear();
+        calledOffCasts.clear();
         paymentTries.clear();
         interactionsThisTurn = 0;
         resetPoolManaTracking();
@@ -123,6 +128,16 @@ public final class BridgeInteractionState {
         }
     }
 
+    /**
+     * Magic Steve: the player answered "no" while paying. One slip used to hide the card for the whole turn (Song of
+     * Creation, 2026-12-29); now it is offered once more, and a second "no" hides it so it can't go round for ever.
+     */
+    public void calledOffManaCast(UUID objectId) {
+        if (objectId != null && !calledOffCasts.add(objectId)) {
+            failedManaCasts.add(objectId);
+        }
+    }
+
     public List<BridgeManaPlanEntry> manaPlan() {
         return manaPlan;
     }
@@ -131,12 +146,14 @@ public final class BridgeInteractionState {
         this.manaPlan = manaPlan == null ? null : new ArrayList<>(manaPlan);
         this.manaPlanAutoTapFallback = autoTapFallback;
         this.manaPlanAbilityIndex = null;
+        this.manaPlanColor = null;
         this.manaPlanTapPending = false;
     }
 
     public void clearManaPlan() {
         manaPlan = null;
         manaPlanAbilityIndex = null;
+        manaPlanColor = null;
         manaPlanAutoTapFallback = true;
         manaPlanTapPending = false;
     }
@@ -147,7 +164,16 @@ public final class BridgeInteractionState {
 
     public void setManaPlanAbilityIndex(Integer manaPlanAbilityIndex) {
         this.manaPlanAbilityIndex = manaPlanAbilityIndex;
+        this.manaPlanColor = null;
         this.manaPlanTapPending = true;
+    }
+
+    public void setManaPlanColor(ManaPaymentSolver.Color color) {
+        this.manaPlanColor = color;
+    }
+
+    public ManaPaymentSolver.Color manaPlanColor() {
+        return manaPlanTapPending ? manaPlanColor : null;
     }
 
     public boolean manaPlanTapPending() {
@@ -157,6 +183,7 @@ public final class BridgeInteractionState {
     public Integer consumeManaPlanAbilityIndex() {
         Integer abilityIndex = manaPlanAbilityIndex;
         manaPlanAbilityIndex = null;
+        manaPlanColor = null;
         manaPlanTapPending = false;
         return abilityIndex;
     }
@@ -182,6 +209,7 @@ public final class BridgeInteractionState {
 
     public void resetRuntimeState() {
         failedManaCasts.clear();
+        calledOffCasts.clear();
         paymentTries.clear();
         special = null;
         endPayment();

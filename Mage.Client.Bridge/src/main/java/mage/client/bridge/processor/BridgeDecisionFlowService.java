@@ -474,7 +474,7 @@ public final class BridgeDecisionFlowService {
                         if (cancel) {
                             UUID payingForId = extractPayingForId(action.message());
                             if (payingForId != null) {
-                                processorState.interactionState().markFailedManaCast(payingForId);
+                                processorState.interactionState().calledOffManaCast(payingForId);
                             }
                             processorState.interactionState().clearManaPlan();
                             sendBooleanOrDie(gameId, false, "chooseAction:GAME_PLAY_MANA_cancel");
@@ -1375,6 +1375,14 @@ public final class BridgeDecisionFlowService {
                 .anyMatch(text -> text != null && ADDS_MANA.matcher(BridgePromptFormatting.stripHtml(text)).find());
     }
 
+    /** Whether this mana ability makes one mana of the color, by itself or by choosing it. */
+    private boolean makesOnly(String text, ManaPaymentSolver.Color color) {
+        ManaPaymentSolver.Ability ability = ManaPaymentSolver.read(BridgePromptFormatting.stripHtml(String.valueOf(text)),
+            myLandTypes(processorState.gameState().lastGameView()));
+        return ability != null && ability.feed() == null
+            && (ability.made().equals(List.of(color)) || ability.count() == 1 && ability.any().contains(color));
+    }
+
     private static final Pattern ADDS_MANA = Pattern.compile("\\badds?\\b", Pattern.CASE_INSENSITIVE);
 
     private NonDecisionActionStatus maybeAutoHandleGameChooseAbility(PendingAction action, String source) {
@@ -1391,6 +1399,30 @@ public final class BridgeDecisionFlowService {
             return processorState.decisionState().pendingAction() != action
                 ? NonDecisionActionStatus.CHANGED
                 : NonDecisionActionStatus.NOT_HANDLED;
+        }
+
+        // Magic Steve: he already picked the card, and it has one thing to do.
+        if (choices.size() == 1 && processorState.interactionState().manaPlan() == null
+                && String.valueOf(picker.getMessage()).startsWith("Choose spell or ability to play")) {
+            if (!clearPendingActionIfCurrent(action)) {
+                return NonDecisionActionStatus.CHANGED;
+            }
+            sendUuidOrDie(action.gameId(), choices.keySet().iterator().next(), "auto GAME_CHOOSE_ABILITY only_one");
+            return NonDecisionActionStatus.AUTO_HANDLED;
+        }
+
+        ManaPaymentSolver.Color planned = processorState.interactionState().manaPlanColor();
+        if (planned != null && choices.size() > 1) {
+            List<UUID> made = choices.entrySet().stream().filter(entry -> makesOnly(entry.getValue(), planned)).map(Map.Entry::getKey).toList();
+            if (made.size() != 1) {
+                return NonDecisionActionStatus.NOT_HANDLED;   // two ways to make it, or none: ask
+            }
+            if (!clearPendingActionIfCurrent(action)) {
+                return NonDecisionActionStatus.CHANGED;
+            }
+            processorState.interactionState().consumeManaPlanAbilityIndex();
+            sendUuidOrDie(action.gameId(), made.getFirst(), "auto GAME_CHOOSE_ABILITY plan_color");
+            return NonDecisionActionStatus.AUTO_HANDLED;
         }
 
         if (manaPlanAnswers(choices)) {
@@ -1577,8 +1609,9 @@ public final class BridgeDecisionFlowService {
     /** Magic Steve: "Select a color of mana" in the middle of a payment, answered when what is owed decides it. */
     private NonDecisionActionStatus maybeAnswerManaColor(PendingAction action, String source) {
         String owed = processorState.interactionState().owedCost();
+        ManaPaymentSolver.Color planned = processorState.interactionState().manaPlanColor();
         Choice choice = action.data() instanceof GameClientMessage message ? message.getChoice() : null;
-        if (owed == null || choice == null || !MANA_QUESTION.matcher(String.valueOf(action.message())).find()) {
+        if (owed == null && planned == null || choice == null || !MANA_QUESTION.matcher(String.valueOf(action.message())).find()) {
             return NonDecisionActionStatus.NOT_HANDLED;
         }
         var answers = new java.util.LinkedHashMap<ManaPaymentSolver.Color, String>();
@@ -1597,13 +1630,18 @@ public final class BridgeDecisionFlowService {
         if (answers.isEmpty() || answers.containsKey(null) || answers.size() != offered) {
             return NonDecisionActionStatus.NOT_HANDLED;   // some other question
         }
-        ManaPaymentSolver.Color color = ManaPaymentSolver.colorFor(
-            processorState.interactionState().paymentStep(), owed, answers.keySet());
+        // The color his mana plan named for this source comes first.
+        ManaPaymentSolver.Color color = planned != null && answers.containsKey(planned) ? planned
+            : owed == null ? null : ManaPaymentSolver.colorFor(
+                processorState.interactionState().paymentStep(), owed, answers.keySet());
         if (color == null) {
             return NonDecisionActionStatus.NOT_HANDLED;
         }
         if (!clearPendingActionIfCurrent(action)) {
             return NonDecisionActionStatus.CHANGED;
+        }
+        if (planned != null) {
+            processorState.interactionState().consumeManaPlanAbilityIndex();
         }
         logger.info("[" + username + "] " + source + ": payment of " + owed + " makes " + color);
         sendStringOrDie(action.gameId(), answers.get(color), "auto GAME_CHOOSE_CHOICE payment");
@@ -2066,8 +2104,10 @@ public final class BridgeDecisionFlowService {
                 int colonIdx = entry.indexOf(':');
                 if (colonIdx >= 0) {
                     String shortId = entry.substring(0, colonIdx);
-                    int abilityIndex = Integer.parseInt(entry.substring(colonIdx + 1));
-                    plan.add(new BridgeManaPlanEntry("tap", shortId, abilityIndex));
+                    String which = entry.substring(colonIdx + 1);
+                    ManaPaymentSolver.Color color = ManaPaymentSolver.color(which);
+                    plan.add(color != null ? new BridgeManaPlanEntry("tap", shortId, null, color)
+                        : new BridgeManaPlanEntry("tap", shortId, Integer.parseInt(which)));
                 } else {
                     plan.add(new BridgeManaPlanEntry("tap", entry));
                 }
@@ -2139,6 +2179,7 @@ public final class BridgeDecisionFlowService {
 
             if ("tap".equals(entry.type())) {
                 processorState.interactionState().setManaPlanAbilityIndex(entry.abilityIndex());
+                processorState.interactionState().setManaPlanColor(entry.color());
                 UUID targetId = processorServices.shortIds().tryResolve(entry.value());
                 if (targetId == null) {
                     logger.warn("[" + username + "] Mana plan: unknown short ID '" + entry.value() + "', cancelling spell");

@@ -192,7 +192,8 @@ public class BridgeCallbackHandler {
             () -> processorState.decisionState().pendingAction(),
             () -> new BridgeProjectionInputs(
                 processorState.gameState().currentPlayerId(),
-                processorState.interactionState().failedManaCastsSnapshot()
+                processorState.interactionState().failedManaCastsSnapshot(),
+                processorState.gameState().lookedSnapshot()
             ),
             () -> processorState.gameLogState().publishedGameLog(),
             state -> processorState.cursorState().updateBoardCursor(

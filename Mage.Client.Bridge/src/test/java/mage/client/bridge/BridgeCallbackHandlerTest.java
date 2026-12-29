@@ -5063,6 +5063,15 @@ class BridgeCallbackHandlerTest {
 
     /** Answers yes to a question, then XMage asks an ability question while a mana plan is kept. Returns what was sent for it. */
     private static List<Object> askAbilityWithPlan(boolean planJustTapped, String... texts) throws Exception {
+        return askAbility(state -> {
+            state.setManaPlan(List.of(), false);
+            if (planJustTapped) {
+                state.setManaPlanAbilityIndex(1);
+            }
+        }, "Choose mode", texts);
+    }
+
+    private static List<Object> askAbility(java.util.function.Consumer<mage.client.bridge.processor.BridgeInteractionState> plan, String question, String... texts) throws Exception {
         BridgeMageClient client = new BridgeMageClient("TestPlayer");
         BridgeCallbackHandler handler = client.getCallbackHandler();
         UUID gameId = UUID.randomUUID();
@@ -5070,7 +5079,7 @@ class BridgeCallbackHandlerTest {
         for (String text : texts) {
             choices.put(UUID.randomUUID(), text);
         }
-        AbilityPickerView picker = new AbilityPickerView(gameView(31), choices, "Choose mode");
+        AbilityPickerView picker = new AbilityPickerView(gameView(31), choices, question);
         GameView askView = gameView(30);
         List<Object> sent = new ArrayList<>();
         addActiveGame(handler, gameId);
@@ -5092,15 +5101,13 @@ class BridgeCallbackHandlerTest {
             }));
         var state = ((mage.client.bridge.processor.BridgeProcessorState) getField(handler, "processorState")).interactionState();
         state.advanceTurn(askView);   // a new turn drops the plan
-        state.setManaPlan(List.of(), false);
-        if (planJustTapped) {
-            state.setManaPlanAbilityIndex(1);
-        }
+        plan.accept(state);
+        boolean kept = state.manaPlan() != null;
         setField(handler, "pendingAction", new PendingAction(gameId, ClientCallbackMethod.GAME_ASK,
             new GameClientMessage(askView, Collections.<String, Serializable>emptyMap(), "Sacrifice a creature?"), "Sacrifice a creature?", 30));
         var result = handler.chooseAction(null, null, true, null, null, null, null, null, null, null, null);
         sent.add(0, result.action_type);
-        assertThat(state.manaPlan()).as("the plan was still kept").isNotNull();
+        assertThat(state.manaPlan() != null).as("the plan was still kept").isEqualTo(kept);
         return sent;
     }
 
@@ -5116,6 +5123,40 @@ class BridgeCallbackHandlerTest {
     @Test
     void aManaPlanStillAnswersForTheSourceItTapped() throws Exception {
         assertThat(askAbilityWithPlan(true, "{T}: Add {U}.", "{T}: Add {R}.")).containsExactly("GAME_SELECT", "{T}: Add {R}.");
+    }
+
+    @Test
+    void aManaPlanCanNameTheColorInsteadOfTheOrder() throws Exception {
+        // 2026-12-29: "p15:R" for Thundering Falls was refused, though the prompt says to write it that way.
+        java.util.function.Consumer<mage.client.bridge.processor.BridgeInteractionState> red = state -> {
+            state.setManaPlan(List.of(), false);
+            state.setManaPlanAbilityIndex(null);
+            state.setManaPlanColor(mage.client.bridge.processor.ManaPaymentSolver.color("R"));
+        };
+        assertThat(askAbility(red, "Choose which mana", "{T}: Add {U}.", "{T}: Add {R}.")).containsExactly("GAME_SELECT", "{T}: Add {R}.");
+        assertThat(askAbility(red, "Choose which mana", "{T}: Add {R}.", "{T}: Add {U}.")).containsExactly("GAME_SELECT", "{T}: Add {R}.");
+        // No ability makes red: he is asked rather than given the first one.
+        assertThat(askAbility(red, "Choose which mana", "{T}: Add {U}.", "{T}: Add {G}.")).containsExactly("GAME_CHOOSE_ABILITY");
+    }
+
+    @Test
+    void aCardWithOneThingToDoIsNotAskedAbout() throws Exception {
+        assertThat(askAbility(state -> { }, "Choose spell or ability to play<br>Bauble", "{T}: Draw a card.")).containsExactly("GAME_SELECT", "{T}: Draw a card.");
+        assertThat(askAbility(state -> { }, "Choose spell or ability to play<br>Saga", "{T}: Add {C}.", "{2}, {T}: Create a token.")).containsExactly("GAME_CHOOSE_ABILITY");
+        assertThat(askAbility(state -> { }, "Choose mode", "Draw a card.")).containsExactly("GAME_CHOOSE_ABILITY");
+    }
+
+    @Test
+    void oneNoWhilePayingOffersTheCardAgainAndASecondDoesNot() throws Exception {
+        var state = new mage.client.bridge.processor.BridgeInteractionState();
+        UUID song = UUID.randomUUID();
+        state.calledOffManaCast(song);
+        assertThat(state.failedManaCast(song)).isFalse();
+        state.calledOffManaCast(song);
+        assertThat(state.failedManaCast(song)).isTrue();
+        state.advanceTurn(gameView(3));
+        state.calledOffManaCast(song);
+        assertThat(state.failedManaCast(song)).as("a new turn starts the count again").isFalse();
     }
 
     @Test

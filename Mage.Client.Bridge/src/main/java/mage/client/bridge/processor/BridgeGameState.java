@@ -1,5 +1,12 @@
 package mage.client.bridge.processor;
 
+import java.util.Map;
+import java.util.List;
+import mage.view.SimpleCardView;
+import mage.view.LookedAtView;
+import mage.client.bridge.BridgePromptFormatting;
+import mage.cards.repository.CardRepository;
+import mage.cards.repository.CardInfo;
 import mage.client.bridge.RoundTracker;
 import mage.view.GameView;
 import org.apache.log4j.Logger;
@@ -7,6 +14,8 @@ import org.apache.log4j.Logger;
 import java.util.UUID;
 
 public final class BridgeGameState {
+    private final Map<java.util.UUID, Map<String, Object>> looked = new java.util.LinkedHashMap<>();
+    private int lookedTurn = -1;
     private boolean keepAliveAfterGame = false;
     private boolean gameEverStarted = false;
     private boolean activeGame = false;
@@ -90,6 +99,7 @@ public final class BridgeGameState {
             return false;
         }
         lastGameView = gameView;
+        rememberLooked(gameView);
         roundTracker.update(gameView);
         int oldSeq = old != null ? old.getGameSeq() : -1;
         int newSeq = gameView.getGameSeq();
@@ -101,6 +111,35 @@ public final class BridgeGameState {
                 + ", thread=" + Thread.currentThread().getName() + ")");
         }
         return true;
+    }
+
+    /**
+     * Magic Steve: cards only this player looked at (Mishra's Bauble). XMage shows them in one view and then forgets
+     * them, usually before this player is asked anything, so they are kept until the turn changes.
+     */
+    private void rememberLooked(GameView gameView) {
+        if (gameView.getTurn() != lookedTurn) {
+            lookedTurn = gameView.getTurn();
+            looked.clear();
+        }
+        if (gameView.getLookedAt() == null) {
+            return;
+        }
+        for (LookedAtView view : gameView.getLookedAt()) {
+            for (SimpleCardView card : view.getCards().values()) {
+                if (looked.containsKey(card.getId())) {
+                    continue;
+                }
+                CardInfo info = CardRepository.instance.findCard(card.getExpansionSetCode(), card.getCardNumber());
+                if (info != null) {
+                    looked.put(card.getId(), Map.of("from", BridgePromptFormatting.stripHtml(String.valueOf(view.getName())), "card", info.getName()));
+                }
+            }
+        }
+    }
+
+    public List<Map<String, Object>> lookedSnapshot() {
+        return List.copyOf(looked.values());
     }
 
     public GameView lastGameView() {
@@ -197,5 +236,7 @@ public final class BridgeGameState {
         lastGameView = null;
         lastActionableCallbackAt = 0;
         roundTracker.reset();
+        looked.clear();
+        lookedTurn = -1;
     }
 }

@@ -93,6 +93,9 @@ public class ActionResult {
     @ResultField(description = "Cards revealed to everyone while this is asked: from (the effect) and cards (names)")
     public List<Map<String, Object>> revealed;
 
+    @ResultField(description = "Cards only you looked at this turn: from (the effect) and card (its name)")
+    public List<Map<String, Object>> looked_at;
+
     @ResultField(description = "Pre-declared attackers",
         conditional = "action_pending")
     public List<Map<String, Object>> already_attacking;

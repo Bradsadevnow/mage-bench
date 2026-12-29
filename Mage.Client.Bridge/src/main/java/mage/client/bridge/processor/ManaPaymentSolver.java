@@ -21,8 +21,8 @@ import java.util.regex.Pattern;
  * An ability it can't read (a spending restriction, an amount that varies, an activation condition) is left out of the
  * plan. When the rest can't pay it returns null, and the caller keeps its earlier behaviour.
  */
-final class ManaPaymentSolver {
-    enum Color { W, U, B, R, G, C }
+public final class ManaPaymentSolver {
+    public enum Color { W, U, B, R, G, C }
 
     /** One permanent that can make mana now, with XMage's text for each of its usable mana abilities. */
     record Source(String id, List<String> abilities, boolean creature) {
@@ -269,7 +269,7 @@ final class ManaPaymentSolver {
         return useful.isEmpty() && owed.generic() > 0 ? offered.iterator().next() : null;
     }
 
-    static Color color(String name) {
+    public static Color color(String name) {
         return switch (name == null ? "" : name.toUpperCase(java.util.Locale.ROOT)) {
             case "W", "WHITE" -> Color.W;
             case "U", "BLUE" -> Color.U;
