@@ -47,7 +47,7 @@
             leasePeriod="5000"
             socketWriteTimeout="10000"
             maxGameThreads="10"
-            maxSecondsIdle="300"
+            maxSecondsIdle="600"
             minUserNameLength="3"
             maxUserNameLength="14"
             invalidUserNamePattern="[^a-z0-9_]"
