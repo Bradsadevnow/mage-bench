@@ -13,10 +13,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class BridgeCardFormatter {
 
     private final BridgeViewLocator viewLocator;
+    private final Map<UUID, String> permanentNames = new ConcurrentHashMap<>();
 
     public BridgeCardFormatter(BridgeViewLocator viewLocator) {
         this.viewLocator = viewLocator;
@@ -103,7 +105,17 @@ public final class BridgeCardFormatter {
                 }
             }
         }
-        return "Unknown (" + targetId.toString().substring(0, 8) + ")";
+        // Magic Steve: a token that has left is in no zone, so its name is the one it had while it was there.
+        String gone = permanentNames.get(targetId);
+        return gone != null ? gone + " (no longer on the battlefield)" : "Unknown (" + targetId.toString().substring(0, 8) + ")";
+    }
+
+    private void rememberPermanents(GameView gameView) {
+        for (PlayerView player : gameView.getPlayers()) {
+            for (PermanentView permanent : player.getBattlefield().values()) {
+                permanentNames.put(permanent.getId(), safeDisplayName(permanent));
+            }
+        }
     }
 
     public CardView buildTargetInfo(
@@ -171,6 +183,9 @@ public final class BridgeCardFormatter {
             boolean includeRules
     ) {
         var stack = new ArrayList<Map<String, Object>>();
+        if (gameView != null) {
+            rememberPermanents(gameView);
+        }
         if (gameView == null || gameView.getStack() == null || gameView.getStack().isEmpty()) {
             return stack;
         }

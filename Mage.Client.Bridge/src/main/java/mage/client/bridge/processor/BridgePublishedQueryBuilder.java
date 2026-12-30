@@ -399,11 +399,24 @@ public final class BridgePublishedQueryBuilder {
                 gameView
             )));
 
+            var notInView = new LinkedHashMap<UUID, List<String>>();
+            var inView = new ArrayList<List<String>>();
+            for (Map.Entry<UUID, PlayableObjectStats> entry : sortedPlayable) {
+                var abilities = PlayableActionLabels.nonMana(
+                    entry.getValue().getPlayableAbilityNames(), entry.getValue().getAllManaAbilityNames());
+                if (processorServices.viewLocator().findCardViewById(entry.getKey(), gameView) == null) {
+                    notInView.put(entry.getKey(), abilities);
+                } else {
+                    inView.add(abilities);
+                }
+            }
+            var repeatedParts = PlayableActionLabels.repeatedParts(notInView, inView);
+
             int idx = 0;
             for (Map.Entry<UUID, PlayableObjectStats> entry : sortedPlayable) {
                 UUID objectId = entry.getKey();
                 PlayableObjectStats stats = entry.getValue();
-                if (projectionInputs.failedManaCast(objectId)) {
+                if (projectionInputs.failedManaCast(objectId) || repeatedParts.contains(objectId)) {
                     continue;
                 }
 

@@ -1001,6 +1001,24 @@ class BridgeCallbackHandlerTest {
     }
 
     @Test
+    void aTargetedTokenThatHasLeftKeepsItsName() throws Exception {
+        UUID playerId = UUID.randomUUID();
+        UUID tokenId = UUID.randomUUID();
+        UUID stackObjectId = UUID.randomUUID();
+        BridgeCardFormatter formatter = cardFormatter();
+        PlayerView before = playerView(playerId, "TestPlayer", "p2");
+        before.getBattlefield().put(tokenId, permanentView(tokenId, "p75", "Orc Army Token", false));
+        formatter.buildStackItems(gameView(7, List.of(before), new CardsView()), playerId, true, true);
+
+        CardsView stack = new CardsView();
+        stack.put(stackObjectId, stackAbilityView(stackObjectId, cardView(UUID.randomUUID(), "p11", "Goblin Bombardment"),
+            "Goblin Bombardment deals 1 damage to any target.", tokenId));
+        List<Map<String, Object>> items = formatter.buildStackItems(
+            gameView(8, List.of(playerView(playerId, "TestPlayer", "p2")), stack), playerId, true, true);
+        assertThat(items.getFirst().get("targets").toString()).contains("Orc Army Token (no longer on the battlefield)");
+    }
+
+    @Test
     void gameChooseChoiceReturnsStructuredErrorForNamedChoiceParam() throws Exception {
         BridgeMageClient client = new BridgeMageClient("TestPlayer");
         BridgeCallbackHandler handler = client.getCallbackHandler();
