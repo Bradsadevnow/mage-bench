@@ -4512,6 +4512,127 @@ class BridgeCallbackHandlerTest {
             .containsExactly("Blue", "Red");
     }
 
+    /** One table for a payment: each prompt is answered by the bridge, and what it sent (a land's name, an ability) is kept. */
+    private static final class Payment {
+        final BridgeCallbackHandler handler;
+        final UUID gameId = UUID.randomUUID();
+        final UUID playerId = UUID.randomUUID();
+        final CardView spell;
+        final Map<UUID, PermanentView> lands = new LinkedHashMap<>();
+        final Map<UUID, String[]> abilities = new LinkedHashMap<>();
+        final Map<UUID, String> names = new java.util.HashMap<>();
+        final List<String> sent = new ArrayList<>();
+        int seq = 60;
+
+        Payment(CardView spell) throws Exception {
+            this.spell = spell;
+            BridgeMageClient client = new BridgeMageClient("TestPlayer");
+            handler = client.getCallbackHandler();
+            client.setSession((Session) Proxy.newProxyInstance(Session.class.getClassLoader(), new Class<?>[]{Session.class},
+                (proxy, method, args) -> {
+                    if (method.getName().startsWith("sendPlayer")) {
+                        sent.add(names.getOrDefault(args[1], String.valueOf(args[1])));
+                        return true;
+                    }
+                    return defaultReturnValue(method.getReturnType());
+                }));
+        }
+
+        UUID land(String name, String... texts) throws Exception {
+            UUID id = UUID.randomUUID();
+            PermanentView view = permanentView(id, "p" + lands.size(), name, false);
+            setField(view, "rules", List.of(texts));
+            lands.put(id, view);
+            abilities.put(id, texts);
+            names.put(id, name);
+            return id;
+        }
+
+        private GameView view() throws Exception {
+            PlayerView me = playerView(playerId, "TestPlayer", "p99");
+            @SuppressWarnings("unchecked")
+            Map<UUID, Object> battlefield = (Map<UUID, Object>) getField(me, "battlefield");
+            battlefield.putAll(lands);
+            CardsView stack = new CardsView();
+            stack.put(spell.getId(), spell);
+            GameView view = gameView(++seq, List.of(me), stack);
+            setField(view, "myPlayerId", playerId);
+            var playable = new LinkedHashMap<UUID, PlayableObjectStats>();
+            for (var entry : abilities.entrySet()) {
+                playable.put(entry.getKey(), manaStats(entry.getValue()));
+            }
+            setField(view, "canPlayObjects", playableObjects(playable));
+            setField(handler, "lastGameView", view);
+            return view;
+        }
+
+        String pay(String cost, String name, UUID payingFor) throws Exception {
+            String prompt = "Pay " + cost + "<font color='#00FF00' object_id='" + payingFor + "'>" + name + " [" + payingFor.toString().substring(0, 3) + "]</font>";
+            return answer(ClientCallbackMethod.GAME_PLAY_MANA,
+                new GameClientMessage(view(), Collections.<String, Serializable>emptyMap(), prompt), prompt);
+        }
+
+        String pick(String... texts) throws Exception {
+            var choices = new LinkedHashMap<UUID, String>();
+            for (String text : texts) {
+                UUID id = UUID.randomUUID();
+                choices.put(id, text);
+                names.put(id, text);
+            }
+            return answer(ClientCallbackMethod.GAME_CHOOSE_ABILITY, new AbilityPickerView(view(), choices, "Choose mana ability"), "Choose mana ability");
+        }
+
+        private String answer(ClientCallbackMethod method, Object data, String message) throws Exception {
+            PendingAction action = new PendingAction(gameId, method, data, message, seq);
+            setField(handler, "pendingAction", action);
+            assertThat(invokeDecisionBoundaryStatus(handler, action, "test")).isEqualTo("AUTO_HANDLED");
+            return sent.getLast();
+        }
+    }
+
+    /** Primeval Titan with Castle Garenbrig and three lands that make four mana: every prompt of the payment, in XMage's order. */
+    @Test
+    void castleGarenbrigPaysForPrimevalTitan() throws Exception {
+        String six = "{2}{G}{G}, {T}: Add {G}{G}{G}{G}{G}{G}. Spend this mana only to cast creature spells or activate abilities of creatures.";
+        CardView titan = cardView(UUID.randomUUID(), "p50", "Primeval Titan");
+        setField(titan, "cardTypes", List.of(CardType.CREATURE));
+        Payment table = new Payment(titan);
+        table.land("Forest", "{T}: Add {G}.");
+        table.land("Growth Chamber", "{T}: Add {G}{U}.");
+        UUID castle = table.land("Castle Garenbrig", "{T}: Add {G}.", six);
+        table.land("Urza's Saga", "{T}: Add {C}.");
+        UUID card = UUID.randomUUID();
+
+        assertThat(table.pay("{4}{G}{G}", "Primeval Titan", card)).isEqualTo("Castle Garenbrig");
+        assertThat(table.pick("{T}: Add {G}.", six)).isEqualTo(six);
+        var fed = new java.util.HashSet<String>();
+        for (String cost : List.of("{2}{G}{G}", "{2}{G}", "{1}")) {
+            String land = table.pay(cost, "Castle Garenbrig", castle);
+            fed.add(land);
+            UUID id = table.names.entrySet().stream().filter(e -> e.getValue().equals(land)).findFirst().orElseThrow().getKey();
+            table.abilities.remove(id);
+        }
+        assertThat(fed).containsExactlyInAnyOrder("Forest", "Growth Chamber", "Urza's Saga");
+    }
+
+    /** Engineered Explosives for one: Mox Opal's color, not Urza's Saga's {C}; for two, a second color. */
+    @Test
+    void aSpellThatCountsColorsIsPaidWithDifferentOnes() throws Exception {
+        CardView explosives = cardView(UUID.randomUUID(), "p50", "Engineered Explosives");
+        setField(explosives, "rules", List.of("Sunburst <i>(This enters with a charge counter on it for each color of mana spent to cast it.)</i>"));
+        Payment table = new Payment(explosives);
+        table.land("Urza's Saga", "{T}: Add {C}.");
+        UUID fountain = table.land("Hallowed Fountain", "{T}: Add {W}.", "{T}: Add {U}.");
+        table.land("Tundra", "{T}: Add {W}.", "{T}: Add {U}.");
+        UUID card = UUID.randomUUID();
+
+        assertThat(table.pay("{2}", "Engineered Explosives", card)).isEqualTo("Hallowed Fountain");
+        String first = table.pick("{T}: Add {W}.", "{T}: Add {U}.");
+        table.abilities.remove(fountain);
+        assertThat(table.pay("{1}", "Engineered Explosives", card)).isEqualTo("Tundra");
+        assertThat(table.pick("{T}: Add {W}.", "{T}: Add {U}.")).isNotEqualTo(first);
+    }
+
     private static GameClientMessage multiAmountMessage(List<MultiAmountMessage> items, int min, int max) {
         return new GameClientMessage(null, Collections.<String, Serializable>emptyMap(), items, min, max);
     }

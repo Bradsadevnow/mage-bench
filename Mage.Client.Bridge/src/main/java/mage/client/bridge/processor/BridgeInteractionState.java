@@ -26,6 +26,9 @@ public final class BridgeInteractionState {
     // Magic Steve: the payment under way (see ManaPaymentSolver).
     private String owedCost = null;
     private ManaPaymentSolver.Step paymentStep = null;
+    // Magic Steve: the colors tapped so far for a spell that counts them (converge, sunburst), and which spell that is.
+    private UUID countedFor = null;
+    private final Set<ManaPaymentSolver.Color> countedColors = new HashSet<>();
     private final Map<String, Integer> paymentTries = new HashMap<>();
     /** The special payment XMage has been told about; null: none under way. */
     private Special special = null;
@@ -95,10 +98,20 @@ public final class BridgeInteractionState {
         return paymentStep;
     }
 
+    /** The colors already spent on this spell, to be added to as it is paid. */
+    public Set<ManaPaymentSolver.Color> countedColors(UUID payingForId) {
+        if (!java.util.Objects.equals(payingForId, countedFor)) {
+            countedColors.clear();
+            countedFor = payingForId;
+        }
+        return countedColors;
+    }
 
     public void endPayment() {
         owedCost = null;
         paymentStep = null;
+        countedFor = null;
+        countedColors.clear();
     }
 
     public Special special() {

@@ -144,6 +144,92 @@ class ManaPaymentSolverTest {
         assertEquals("p3", ManaPaymentSolver.next("{2}", List.of(land("p9", "{T}: Add {C}."), mine), List.of(), ALL).sourceId(), "may make more, so it goes first");
     }
 
+    private static final String SIX = "{2}{G}{G}, {T}: Add {G}{G}{G}{G}{G}{G}. Spend this mana only to cast creature spells or activate abilities of creatures.";
+
+    private static Source castle(boolean creature) {
+        return land("castle", "{T}: Add {G}.", creature ? ManaPaymentSolver.creatureMana(SIX) : SIX);
+    }
+
+    /** Primeval Titan, 2026-12-30: Castle Garenbrig and four lands make six, but a land was tapped for Titan first. */
+    @Test
+    void castleGarenbrigIsFedByFourOtherLandsForACreature() {
+        var growth = land("p2", "{T}: Add {G}{U}.");
+        var lands = List.of(land("p1", "{T}: Add {G}."), growth, land("p3", "{T}: Add {C}."), castle(true));
+        Step step = ManaPaymentSolver.next("{4}{G}{G}", lands, List.of(), ALL);
+        assertEquals("castle", step.sourceId(), "the Castle is started before any other land is tapped");
+        assertEquals(6, step.ability().made().size());
+        assertEquals(Set.of("p1", "p2", "p3"), step.feeders().stream().map(Step::sourceId).collect(java.util.stream.Collectors.toSet()));
+        // The bridge walks the feeders one prompt at a time, each for the Castle's own cost.
+        String owed = "{2}{G}{G}";
+        for (int left = 3; left > 0; left--) {
+            assertEquals("castle", step.feeds());
+            step = step.nextFeeder();
+            assertEquals(left - 1, step.feeders().size());
+            for (Color c : step.ability().made()) {
+                owed = spend(owed, c);
+            }
+        }
+        assertEquals("", owed);
+        assertNull(step.feeder());
+        assertNull(ManaPaymentSolver.next("{4}{G}{G}", List.of(lands.get(0), growth, lands.get(2), castle(false)), List.of(), ALL), "not a creature");
+        assertNull(ManaPaymentSolver.next("{4}{G}{G}", List.of(lands.get(0), lands.get(2), castle(true)), List.of(), ALL), "two lands can't feed it");
+    }
+
+    @Test
+    void castleGarenbrigIsOnlyALandWhenThatWillDo() {
+        var lands = new ArrayList<Source>(List.of(castle(true)));
+        for (int i = 0; i < 6; i++) {
+            lands.add(land("f" + i, "{T}: Add {G}."));
+        }
+        for (String cost : List.of("{G}", "{1}{G}", "{3}{G}", "{4}{G}")) {
+            assertTrue(ManaPaymentSolver.plan(cost, lands, List.of(), ALL).stream().allMatch(s -> s.feeders().isEmpty()), cost);
+        }
+        // Eight mana: the six it makes, with four lands behind it, and two more lands.
+        assertEquals(3, ManaPaymentSolver.plan("{6}{G}{G}", lands, List.of(), ALL).size());
+        // What Eldrazi Temple makes for the spell can't feed the Castle.
+        var temple = land("t", ManaPaymentSolver.eldraziMana("{T}: Add {C}{C}. Spend this mana only to cast colorless Eldrazi spells or activate abilities of colorless Eldrazi."));
+        assertNull(ManaPaymentSolver.next("{4}{G}{G}", List.of(castle(true), temple, land("a", "{T}: Add {G}."), land("b", "{T}: Add {G}.")), List.of(), ALL));
+    }
+
+    private static Set<Color> colorsFor(String cost, List<Source> sources, Set<Color> spent) {
+        var colors = new java.util.HashSet<Color>(spent);
+        for (Step step : ManaPaymentSolver.plan(cost, sources, List.of(), ALL, spent)) {
+            colors.addAll(step.color() == null ? step.ability().made() : List.of(step.color()));
+        }
+        colors.remove(Color.C);
+        return colors;
+    }
+
+    /** Engineered Explosives for one was paid with Urza's Saga's {C}, Mox Opal untapped: no counters (2026-12-30). */
+    @Test
+    void aSpellThatCountsColorsIsPaidWithAsManyAsPossible() {
+        var saga = land("saga", "{T}: Add {C}.");
+        var opal = land("opal", "{T}: Add one mana of any color.");
+        assertEquals("opal", ManaPaymentSolver.plan("{1}", List.of(saga, opal), List.of(), ALL, Set.of()).get(0).sourceId());
+        assertEquals("saga", ManaPaymentSolver.next("{1}", List.of(saga, opal), List.of(), ALL).sourceId(), "any other spell keeps the better land");
+        // Prismatic Ending, X=3: the duals' first colors alone are W and U.
+        var duals = List.of(land("a", "{T}: Add {W}.", "{T}: Add {U}."), land("b", "{T}: Add {W}.", "{T}: Add {B}."),
+            land("c", "{T}: Add {W}.", "{T}: Add {G}."), land("d", "{T}: Add {W}."), land("e", "{T}: Add {W}."));
+        assertEquals(Set.of(Color.W, Color.U, Color.B, Color.G), colorsFor("{3}{W}", duals, Set.of()));
+        // Step by step, as the bridge pays: what is spent already isn't chosen again.
+        assertEquals(Color.B, ManaPaymentSolver.plan("{1}", duals.subList(0, 2), List.of(), ALL, Set.of(Color.W, Color.U)).get(0).ability().made().get(0));
+        assertTrue(ManaPaymentSolver.countsColors(List.of("<i>Converge</i> &mdash; Exile target nonland permanent")));
+        assertTrue(ManaPaymentSolver.countsColors(List.of("Sunburst <i>(This enters with a charge counter on it for each color of mana spent to cast it.)</i>")));
+        assertFalse(ManaPaymentSolver.countsColors(List.of("If {U} was spent to cast this spell, draw a card.")), "one wanted color is the pilot's choice");
+    }
+
+    @Test
+    void countingColorsStaysQuickWithManyLands() {
+        var lands = new ArrayList<Source>();
+        for (int i = 0; i < 12; i++) {
+            lands.add(vivid("v" + i, "WUBRG".substring(i % 5, i % 5 + 1)));
+            lands.add(land("d" + i, "{T}: Add {W}.", "{T}: Add {" + "UBRG".charAt(i % 4) + "}."));
+        }
+        long start = System.nanoTime();
+        assertEquals(5, colorsFor("{5}{W}", lands, Set.of()).size());
+        assertTrue(System.nanoTime() - start < 2_000_000_000L);
+    }
+
     @Test
     void findsTheSpellByItsNameInThePrompt() {
         assertTrue(ManaPaymentSolver.isFor("Pay {3}{G}Sowing Mycospawn [98f]", "Sowing Mycospawn"));

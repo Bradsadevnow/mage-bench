@@ -10,6 +10,7 @@ import mage.abilities.costs.common.PayLifeCost;
 import mage.abilities.costs.common.WaterbendCost;
 import mage.abilities.costs.common.WaterbendXCost;
 import mage.abilities.costs.mana.*;
+import mage.abilities.dynamicvalue.common.ColorsOfManaSpentToCastCount;
 import mage.abilities.effects.ContinuousEffect;
 import mage.abilities.effects.Effect;
 import mage.abilities.effects.Effects;
@@ -1972,6 +1973,10 @@ public abstract class AbilityImpl implements Ability {
      * @return true if the ability is impacted by the color of the mana used to pay for it.
      */
     public boolean caresAboutManaColor() {
+        // Converge counts the colors that paid for the spell (Prismatic Ending)
+        if (abilityWord == AbilityWord.CONVERGE || getHints().contains(ColorsOfManaSpentToCastCount.getHint())) {
+            return true;
+        }
         return this.getEffects().stream()
                 .filter(Objects::nonNull)
                 .map(Effect::getCondition)

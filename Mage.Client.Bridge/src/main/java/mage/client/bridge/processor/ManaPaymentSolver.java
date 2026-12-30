@@ -30,7 +30,8 @@ public final class ManaPaymentSolver {
 
     /**
      * What one ability makes. `any` is the set to choose one color from (`count` copies); `made` is fixed mana.
-     * `feed` is a mana symbol the ability itself costs (a filter land's {W/U}), or null.
+     * `feed` is the mana the ability itself costs, without its outer braces (a filter land's "W/U", Castle Garenbrig's
+     * "2}{G}{G"), or null.
      */
     record Ability(String text, String feed, List<Color> made, Set<Color> any, int count, int price) {
         /** The same ability however XMage words it in the picker. */
@@ -40,11 +41,25 @@ public final class ManaPaymentSolver {
         }
     }
 
-    /** Tap `sourceId` (null: use floating mana) for `ability`, choosing `color` if asked. `feeder` pays its own cost. */
-    record Step(String sourceId, Ability ability, Color color, Step feeder) {
+    /**
+     * Tap `sourceId` (null: use floating mana) for `ability`, choosing `color` if asked. `feeders` are the taps still to
+     * make for the own cost of `feeds`: this source, or the one this step is itself a feeder of.
+     */
+    record Step(String sourceId, Ability ability, Color color, List<Step> feeders, String feeds) {
+        Step feeder() {
+            return feeders.isEmpty() ? null : feeders.get(0);
+        }
+
+        /** The next tap for the source being fed, carrying the ones after it. */
+        Step nextFeeder() {
+            Step first = feeders.get(0);
+            return new Step(first.sourceId, first.ability, first.color, feeders.subList(1, feeders.size()), feeds);
+        }
     }
 
     private static final int MAX_NODES = 60_000;
+    /** Counting colors tries a new color first and sorts at every step, so it finds a good payment early and stops sooner. */
+    private static final int MAX_COUNTED_NODES = 4_000;
     private static final Pattern COST = Pattern.compile("^\\s*(?:Pay\\s+)?((?:\\{[^}]+\\})+)");
     private static final Pattern SYMBOL = Pattern.compile("\\{([^}]+)\\}");
     private static final Pattern ABILITY = Pattern.compile("^([^:]+):\\s*Add\\s+(.+)$", Pattern.CASE_INSENSITIVE);
@@ -56,6 +71,12 @@ public final class ManaPaymentSolver {
     private static final Pattern LIFE = Pattern.compile("^Pay (\\d+) life$", Pattern.CASE_INSENSITIVE);
     private static final Pattern COUNTER = Pattern.compile("^Remove (?:a|an|one) \\S+ counter from .+$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SACRIFICE = Pattern.compile("^Sacrifice .+$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CREATURE_ONLY = Pattern.compile("\\.\\s+Spend this mana only to cast creature spells(?: or activate abilities of creatures)?\\.?$", Pattern.CASE_INSENSITIVE);
+    /** Left on a restricted ability that may pay for this spell: it still can't pay for another land's ability. */
+    private static final String THIS_SPELL_ONLY = ". (this spell only)";
+    /** Castle Garenbrig's {2}{G}{G}. */
+    private static final Pattern BIG_FEED = Pattern.compile("^(?:\\{(?:\\d|[WUBRGC])\\}){2,}$");
+    private static final Pattern COUNTS_COLORS = Pattern.compile("\\b(?:converge|sunburst)\\b|colors? of mana spent", Pattern.CASE_INSENSITIVE);
     private static final Pattern FEED = Pattern.compile("^\\{(?:[1WUBRGC]|[WUBRG]/[WUBRG])\\}$");
     private static final Pattern FIXED = Pattern.compile("^(?:\\{[WUBRGC]\\})+$");
     private static final Pattern ANY = Pattern.compile("^(one|two|three) mana of any (?:one )?color$", Pattern.CASE_INSENSITIVE);
@@ -82,6 +103,11 @@ public final class ManaPaymentSolver {
     /** A spell that looks at which mana paid for it: the cheapest payment isn't the right one. */
     static boolean caresAboutColors(Collection<String> rules) {
         return rules != null && rules.stream().filter(Objects::nonNull).anyMatch(r -> CARES_ABOUT_COLORS.matcher(r).find());
+    }
+
+    /** A spell that counts the colors that paid for it (converge, sunburst): the more different ones the better. */
+    static boolean countsColors(Collection<String> rules) {
+        return rules != null && rules.stream().filter(Objects::nonNull).anyMatch(r -> COUNTS_COLORS.matcher(r).find());
     }
 
     /** Every type the lands with these rules could make, whatever their abilities cost (Reflecting Pool). */
@@ -127,7 +153,12 @@ public final class ManaPaymentSolver {
 
     /** Eldrazi Temple's {C}{C}, as plain mana when what is being paid for is a colorless Eldrazi. */
     static String eldraziMana(String text) {
-        return ELDRAZI_ONLY.matcher(text).replaceFirst(".");
+        return ELDRAZI_ONLY.matcher(text).replaceFirst(THIS_SPELL_ONLY);
+    }
+
+    /** Castle Garenbrig's six {G}, as plain mana when what is being paid for is a creature. */
+    static String creatureMana(String text) {
+        return CREATURE_ONLY.matcher(text).replaceFirst(THIS_SPELL_ONLY);
     }
 
     /** One mana ability, or null when it says something this can't carry. */
@@ -145,7 +176,7 @@ public final class ManaPaymentSolver {
             Matcher life = LIFE.matcher(cost);
             if (cost.equals("{T}")) {
                 taps = true;
-            } else if (feed == null && FEED.matcher(cost).matches()) {
+            } else if (feed == null && (FEED.matcher(cost).matches() || BIG_FEED.matcher(cost).matches())) {
                 feed = cost.substring(1, cost.length() - 1);
             } else if (life.matches()) {
                 price += 3 * Integer.parseInt(life.group(1));
@@ -160,7 +191,7 @@ public final class ManaPaymentSolver {
         if (!taps) {
             return null;
         }
-        String effect = LAST_COUNTER.matcher(m.group(2).trim()).replaceFirst("");
+        String effect = LAST_COUNTER.matcher(m.group(2).trim().replace(THIS_SPELL_ONLY, "")).replaceFirst("");
         effect = INSTEAD.matcher(effect).replaceFirst("");
         Matcher damage = DAMAGE.matcher(effect);
         if (damage.find()) {
@@ -199,6 +230,11 @@ public final class ManaPaymentSolver {
 
     /** Every tap of that payment, in the order to make them, or null. */
     static List<Step> plan(String cost, List<Source> sources, List<Color> pool, Set<Color> landTypes) {
+        return plan(cost, sources, pool, landTypes, null);
+    }
+
+    /** `spent`: the colors that already paid for a spell that counts them, so each tap adds a new one if it can; else null. */
+    static List<Step> plan(String cost, List<Source> sources, List<Color> pool, Set<Color> landTypes, Set<Color> spent) {
         Owed owed = Owed.parse(cost);
         if (owed == null) {
             return null;
@@ -239,7 +275,11 @@ public final class ManaPaymentSolver {
         }
         options.sort(Comparator.comparingInt(Option::price));
         var search = new Search(options);
-        search.visit(owed, new HashSet<>(), new ArrayList<>(), 0);
+        var counted = spent == null ? null : EnumSet.noneOf(Color.class);
+        if (counted != null) {
+            counted.addAll(spent);
+        }
+        search.visit(owed, new HashSet<>(), new ArrayList<>(), 0, counted, null);
         if (search.best == null || search.best.isEmpty()) {
             return null;
         }
@@ -284,11 +324,16 @@ public final class ManaPaymentSolver {
     private record Option(String id, String like, Ability ability, Color color, List<Color> mana, int price) {
     }
 
-    private record Use(Option option, Option feeder) {
+    private record Use(Option option, List<Option> feeders) {
         Step step() {
-            Step feed = feeder == null ? null : new Step(feeder.id(), feeder.ability(), feeder.color(), null);
-            return new Step(option.ability() == null ? null : option.id(), option.ability(), option.color(), feed);
+            String id = option.ability() == null ? null : option.id();
+            return new Step(id, option.ability(), option.color(), feeders.stream()
+                .map(f -> new Step(f.ability() == null ? null : f.id(), f.ability(), f.color(), List.of(), id)).toList(), id);
         }
+    }
+
+    /** A land with a big cost of its own, being fed: what it leaves owed, and where its feeders start in `uses`. */
+    private record Feeding(Option option, Owed then, int from) {
     }
 
     /** A cost still to pay. Mana goes to its own colored symbol first, then a hybrid, then generic, as XMage assigns it. */
@@ -360,8 +405,15 @@ public final class ManaPaymentSolver {
             this.options = options;
         }
 
-        void visit(Owed owed, Set<String> used, List<Use> uses, int price) {
-            if (price >= bestPrice || ++nodes > MAX_NODES) {
+        /** `counted`: the colors spent so far on a spell that counts them, or null. */
+        void visit(Owed owed, Set<String> used, List<Use> uses, int price, Set<Color> counted, Feeding feeding) {
+            if (price >= bestPrice || ++nodes > (counted == null ? MAX_NODES : MAX_COUNTED_NODES)) {
+                return;
+            }
+            if (owed.paid() && feeding != null) {
+                var fed = new ArrayList<>(uses.subList(0, feeding.from()));
+                fed.add(new Use(feeding.option(), uses.subList(feeding.from(), uses.size()).stream().map(Use::option).toList()));
+                visit(feeding.then(), used, fed, price, counted, null);
                 return;
             }
             if (owed.paid()) {
@@ -370,13 +422,30 @@ public final class ManaPaymentSolver {
                 return;
             }
             var tried = new HashSet<String>();   // two Islands are one try
-            for (Option option : options) {
+            List<Option> order = options;
+            if (counted != null) {
+                order = new ArrayList<>(options);   // a new color first, so the first payment found is already a good one
+                order.sort(Comparator.comparingInt(option -> repeats(option, counted)));
+            }
+            for (Option option : order) {
                 if (used.contains(option.id()) || !owed.paysNext(option.mana())
                         || !tried.add(option.like() + "|" + option.color() + option.mana() + feedOf(option))) {
                     continue;
                 }
+                if (feeding != null && (feedOf(option) != null || spellOnly(option))) {
+                    continue;
+                }
                 if (feedOf(option) == null) {
-                    take(owed, used, uses, price, new Use(option, null));
+                    take(owed, used, uses, price, new Use(option, List.of()), counted, feeding);
+                    continue;
+                }
+                if (feedOf(option).contains("}")) {
+                    // Pay the land's own cost next, then go on with what its mana leaves. The 5 is for mana it may waste.
+                    used.add(option.id());
+                    visit(Owed.parse("{" + feedOf(option) + "}"), used, uses,
+                        price + option.price() + 5 + REPEAT * repeats(option, counted), with(counted, option),
+                        new Feeding(option, owed.after(option.mana()), uses.size()));
+                    used.remove(option.id());
                     continue;
                 }
                 Owed own = Owed.parse("{" + feedOf(option) + "}");
@@ -386,25 +455,46 @@ public final class ManaPaymentSolver {
                     if (feeder.ability() != null && feeder.mana().size() == 1 && feedOf(feeder) == null && !feeder.id().equals(option.id())
                             && !used.contains(feeder.id()) && own.after(feeder.mana()).paid()
                             && fed.add(feeder.like() + "|" + feeder.color() + feeder.mana())) {
-                        take(owed, used, uses, price, new Use(option, feeder));
+                        take(owed, used, uses, price, new Use(option, List.of(feeder)), counted, null);
                     }
                 }
             }
         }
 
-        private void take(Owed owed, Set<String> used, List<Use> uses, int price, Use use) {
+        private void take(Owed owed, Set<String> used, List<Use> uses, int price, Use use, Set<Color> counted, Feeding feeding) {
             used.add(use.option().id());
-            if (use.feeder() != null) {
-                used.add(use.feeder().id());
-            }
+            use.feeders().forEach(f -> used.add(f.id()));
             uses.add(use);
+            // What feeds another land doesn't pay for the spell, so its color isn't counted.
             visit(owed.after(use.option().mana()), used, uses,
-                price + use.option().price() + (use.feeder() == null ? 0 : use.feeder().price()));
+                price + use.option().price() + use.feeders().stream().mapToInt(Option::price).sum()
+                    + (feeding == null ? REPEAT * repeats(use.option(), counted) : 0),
+                feeding == null ? with(counted, use.option()) : counted, feeding);
             uses.remove(uses.size() - 1);
             used.remove(use.option().id());
-            if (use.feeder() != null) {
-                used.remove(use.feeder().id());
+            use.feeders().forEach(f -> used.remove(f.id()));
+        }
+
+        /** One color less counts for more than any life, counter or creature. */
+        private static final int REPEAT = 1_000;
+
+        /** How much of this mana adds no new color to a spell that counts them. */
+        private static int repeats(Option option, Set<Color> counted) {
+            return counted == null ? 0 : option.mana().size()
+                - (int) option.mana().stream().distinct().filter(c -> c != Color.C && !counted.contains(c)).count();
+        }
+
+        private static Set<Color> with(Set<Color> counted, Option option) {
+            if (counted == null) {
+                return null;
             }
+            var more = new HashSet<>(counted);
+            more.addAll(option.mana());
+            return more;
+        }
+
+        private static boolean spellOnly(Option option) {
+            return option.ability() != null && option.ability().text().endsWith(THIS_SPELL_ONLY);
         }
 
         private static String feedOf(Option option) {

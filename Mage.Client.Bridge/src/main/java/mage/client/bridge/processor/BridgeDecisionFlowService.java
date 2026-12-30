@@ -1581,12 +1581,19 @@ public final class BridgeDecisionFlowService {
             return NonDecisionActionStatus.NOT_HANDLED;
         }
         Set<ManaPaymentSolver.Color> landTypes = myLandTypes(processorState.gameState().lastGameView());
+        GameView view = processorState.gameState().lastGameView();
+        PermanentView tapped = view == null || view.getMyPlayer() == null || step.sourceId() == null ? null
+            : view.getMyPlayer().getBattlefield().get(UUID.fromString(step.sourceId()));
         UUID selected = null;
         for (Map.Entry<UUID, String> choice : picker.getChoices().entrySet()) {
-            ManaPaymentSolver.Ability offered = ManaPaymentSolver.read(BridgePromptFormatting.stripHtml(choice.getValue()), landTypes);
+            String text = BridgePromptFormatting.stripHtml(choice.getValue());
+            if (tapped != null) {
+                text = ManaPaymentSolver.whole(text, tapped.getRules(), tapped.getName());
+            }
+            ManaPaymentSolver.Ability offered = ManaPaymentSolver.read(text, landTypes);
             if (offered == null) {
-                // Eldrazi Temple's {C}{C} was planned only if it can be spent here; anything else unreadable isn't the plan.
-                offered = ManaPaymentSolver.read(ELDRAZI_PICK.matcher(BridgePromptFormatting.stripHtml(choice.getValue())).replaceFirst("."), landTypes);
+                // Eldrazi Temple's {C}{C} or Castle Garenbrig's six {G} was planned only if it can be spent here; anything else unreadable isn't the plan.
+                offered = ManaPaymentSolver.read(SPEND_ONLY.matcher(text).replaceFirst("."), landTypes);
             }
             if (selected == null && step.ability().sameAs(offered)) {
                 selected = choice.getKey();
@@ -1603,7 +1610,7 @@ public final class BridgeDecisionFlowService {
         return NonDecisionActionStatus.AUTO_HANDLED;
     }
 
-    private static final Pattern ELDRAZI_PICK = Pattern.compile("\\.\\s+Spend this mana.*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SPEND_ONLY = Pattern.compile("\\.\\s+Spend this mana.*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern MANA_QUESTION = Pattern.compile("color of mana to add|pick a mana type", Pattern.CASE_INSENSITIVE);
 
     /** Magic Steve: "Select a color of mana" in the middle of a payment, answered when what is owed decides it. */
@@ -1676,8 +1683,9 @@ public final class BridgeDecisionFlowService {
             return false;
         }
         ManaPaymentSolver.Step step;
-        if (before != null && before.feeder() != null && payingForId != null && payingForId.toString().equals(before.sourceId())) {
-            step = before.feeder();   // the filter land's own cost: the land set aside for it
+        Set<ManaPaymentSolver.Color> counted = null;
+        if (before != null && before.feeder() != null && payingForId != null && payingForId.toString().equals(before.feeds())) {
+            step = before.nextFeeder();   // the land's own cost: the lands set aside for it
         } else {
             CardView spell = payingForId == null ? null : processorServices.viewLocator().findCardViewById(payingForId, gameView);
             if (spell == null) {
@@ -1685,10 +1693,17 @@ public final class BridgeDecisionFlowService {
                 String shown = BridgePromptFormatting.stripHtml(messageText);
                 spell = gameView.getStack().values().stream().filter(card -> ManaPaymentSolver.isFor(shown, card.getName())).findFirst().orElse(null);
             }
-            if (spell != null && ManaPaymentSolver.caresAboutColors(spell.getRules())) {
+            boolean counts = spell != null && ManaPaymentSolver.countsColors(spell.getRules())
+                && AlternatePayment.of(spell.getRules()) == null
+                && ManaPaymentSolver.isFor(BridgePromptFormatting.stripHtml(messageText), spell.getName());
+            if (spell != null && !counts && ManaPaymentSolver.caresAboutColors(spell.getRules())) {
                 state.endPayment();   // which colors to spend is the pilot's choice
                 return false;
             }
+            counted = counts ? state.countedColors(payingForId) : null;
+            // By name too: the prompt for an Adventure names the Adventure, which isn't a creature spell.
+            boolean creature = spell != null && spell.isCreature()
+                && ManaPaymentSolver.isFor(BridgePromptFormatting.stripHtml(messageText), spell.getName());
             boolean eldrazi = spell != null && spell.getColor() != null && spell.getColor().isColorless()
                 && spell.getSubTypes().contains(mage.constants.SubType.ELDRAZI);
             var sources = new ArrayList<ManaPaymentSolver.Source>();
@@ -1704,7 +1719,8 @@ public final class BridgeDecisionFlowService {
                 }
                 sources.add(new ManaPaymentSolver.Source(entry.getKey().toString(), abilities.stream()
                     .map(text -> ManaPaymentSolver.whole(text, permanent.getRules(), permanent.getName()))
-                    .map(text -> eldrazi ? ManaPaymentSolver.eldraziMana(text) : text).toList(), permanent.isCreature()));
+                    .map(text -> eldrazi ? ManaPaymentSolver.eldraziMana(text) : text)
+                    .map(text -> creature ? ManaPaymentSolver.creatureMana(text) : text).toList(), permanent.isCreature()));
             }
             var pool = new ArrayList<ManaPaymentSolver.Color>();
             ManaPoolView floating = getMyManaPoolView(gameView);
@@ -1727,7 +1743,16 @@ public final class BridgeDecisionFlowService {
                 sendStringOrDie(gameId, "special", "manaAuto:" + kind.keyword);
                 return true;
             }
-            step = plan != null ? plan.step() : ManaPaymentSolver.next(owed, sources, pool, myLandTypes(gameView));
+            if (plan != null) {
+                step = plan.step();
+            } else {
+                Set<ManaPaymentSolver.Color> spent = counted == null ? null : new java.util.HashSet<>(counted);
+                if (spent != null) {
+                    pool.forEach(spent::remove);   // made by an earlier tap, but still floating: spending it adds its color
+                }
+                List<ManaPaymentSolver.Step> steps = ManaPaymentSolver.plan(owed, sources, pool, myLandTypes(gameView), spent);
+                step = steps == null ? null : steps.get(0);
+            }
             if (step == null) {
                 logger.info("[" + username + "] Payment: no plan for " + owed + " from " + sources + ", floating " + pool);
             }
@@ -1741,6 +1766,10 @@ public final class BridgeDecisionFlowService {
                 return false;
             }
             logger.info("[" + username + "] Payment: \"" + messageText + "\" -> floating " + step.color());
+            state.startPaymentStep(owed, step);
+            if (counted != null) {
+                counted.add(step.color());
+            }
             sendManaTypeOrDie(gameId, manaPlayerId, poolType(step.color()), "manaAuto:payment_pool");
             return true;
         }
@@ -1750,6 +1779,9 @@ public final class BridgeDecisionFlowService {
             return false;
         }
         state.startPaymentStep(owed, step);
+        if (counted != null) {
+            counted.addAll(step.color() == null ? step.ability().made() : List.of(step.color()));
+        }
         state.resetPoolManaTracking();
         logger.info("[" + username + "] Payment: \"" + messageText + "\" -> tapping " + step.sourceId().substring(0, 8)
             + " for " + (step.color() == null ? step.ability().made() : step.color()));
@@ -2191,6 +2223,9 @@ public final class BridgeDecisionFlowService {
                     if (stats != null && !targetId.equals(payingForId) && !processorState.interactionState().failedManaCast(targetId)) {
                         logger.info("[" + username + "] Mana plan: \"" + messageText + "\" -> tapping " + entry.value());
                         processorState.interactionState().resetPoolManaTracking();
+                        if (entry.color() != null) {
+                            processorState.interactionState().countedColors(payingForId).add(entry.color());
+                        }
                         sendUuidOrDie(gameId, targetId, "manaAuto:plan_tap");
                         return true;
                     }

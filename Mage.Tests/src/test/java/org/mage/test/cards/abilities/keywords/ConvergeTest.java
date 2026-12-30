@@ -1,7 +1,10 @@
 package org.mage.test.cards.abilities.keywords;
 
+import mage.cards.CardImpl;
+import mage.cards.repository.CardRepository;
 import mage.constants.PhaseStep;
 import mage.constants.Zone;
+import org.junit.Assert;
 import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBase;
 
@@ -83,5 +86,20 @@ public class ConvergeTest extends CardTestPlayerBase {
         assertGraveyardCount(playerA, "Painful Truths", 1);
         assertLife(playerA, 17);
         assertHandCount(playerA, 3);
+    }
+
+    /**
+     * Automatic payment would take a dual land's first color for a generic cost, so it has to know who counts them.
+     */
+    @Test
+    public void testCaresAboutManaColor() {
+        for (String name : new String[]{"Prismatic Ending", "Radiant Flames", "Woodland Wanderer", "Engineered Explosives"}) {
+            Assert.assertTrue(name, caresAboutManaColor(name));
+        }
+        Assert.assertFalse(caresAboutManaColor("Silvercoat Lion"));
+    }
+
+    private boolean caresAboutManaColor(String name) {
+        return ((CardImpl) CardRepository.instance.findCard(name).createCard()).caresAboutManaColor(currentGame);
     }
 }
