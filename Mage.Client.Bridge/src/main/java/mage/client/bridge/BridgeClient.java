@@ -124,7 +124,7 @@ public class BridgeClient {
                 0, // avatarId
                 true, // allowRequestShowHandCards - important for streaming spectators
                 false, // confirmEmptyManaPool — suppress "mana left in pool" GAME_ASK prompts
-                new UserSkipPrioritySteps(),
+                prioritySteps(),
                 "world", // flagName
                 false, // askMoveToGraveOrder
                 true, // manaPoolAutomatic
@@ -624,6 +624,16 @@ public class BridgeClient {
 
         String propertyValue = System.getProperty(propertyName);
         return propertyValue != null ? propertyValue : defaultValue;
+    }
+
+    /**
+     * Where the server stops for this seat when the stack is empty. XMage's defaults leave out an opponent's end step,
+     * so a seat was never offered the last moment to cast something with flash before its own turn.
+     */
+    static UserSkipPrioritySteps prioritySteps() {
+        UserSkipPrioritySteps steps = new UserSkipPrioritySteps();
+        steps.getOpponentTurn().setEndOfTurn(true);
+        return steps;
     }
 
     static int getIntSetting(String[] args, String argName, String propertyName, int defaultValue) {

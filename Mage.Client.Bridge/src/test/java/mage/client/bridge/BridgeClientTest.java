@@ -2,6 +2,7 @@ package mage.client.bridge;
 
 import mage.cards.decks.DeckCardInfo;
 import mage.cards.decks.DeckCardLists;
+import mage.constants.PhaseStep;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -13,6 +14,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class BridgeClientTest {
+    @Test
+    void stopsAtAnOpponentsEndStepButNotItsOwn() {
+        var steps = BridgeClient.prioritySteps();
+        assertThat(steps.getOpponentTurn().isPhaseStepSet(PhaseStep.END_TURN)).isTrue();
+        assertThat(steps.getYourTurn().isPhaseStepSet(PhaseStep.END_TURN)).isFalse();
+        assertThat(steps.getOpponentTurn().isPhaseStepSet(PhaseStep.UPKEEP)).isFalse();
+        assertThat(steps.getOpponentTurn().isPhaseStepSet(PhaseStep.PRECOMBAT_MAIN)).isTrue();
+    }
+
     @Test
     void rejectsMissingArgumentValue() {
         assertThatThrownBy(() -> BridgeClient.getStringSetting(
