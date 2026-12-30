@@ -355,8 +355,18 @@ public class BridgeCallbackHandler {
     // The table this bridge created (headless CPU match or a hosted bridge table), so close_table can end it.
     private volatile UUID ownedRoomId;
     private volatile UUID ownedTableId;
+    private volatile boolean playsOneTable = false;
+
+    /** Magic Steve: play only at this table, or at the one about to be opened (null until setOwnedTable names it). */
+    public void playOnlyAt(UUID tableId) {
+        playsOneTable = true;
+        processorState.gameState().expectTable(tableId);
+    }
 
     public void setOwnedTable(UUID roomId, UUID tableId) {
+        if (playsOneTable) {
+            processorState.gameState().expectTable(tableId);
+        }
         this.ownedRoomId = roomId;
         this.ownedTableId = tableId;
     }

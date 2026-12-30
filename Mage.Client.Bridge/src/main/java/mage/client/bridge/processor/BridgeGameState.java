@@ -24,6 +24,8 @@ public final class BridgeGameState {
     private UUID currentChatId = null;
     private boolean superseded = false;
     private boolean playerDead = false;
+    private volatile boolean oneTableOnly = false;
+    private volatile UUID expectedTableId;
     private long generation = 0;
     private GameView lastGameView = null;
     private final RoundTracker roundTracker = new RoundTracker();
@@ -168,6 +170,19 @@ public final class BridgeGameState {
 
     public long lastActionableCallbackAt() {
         return lastActionableCallbackAt;
+    }
+
+    /**
+     * This bridge plays at one table only; null while the table it is about to open has no id yet. XMage hands a player
+     * back to a game they never finished as soon as they connect, and that one is not it.
+     */
+    public void expectTable(UUID tableId) {
+        oneTableOnly = true;
+        expectedTableId = tableId;
+    }
+
+    public boolean isAnotherTable(UUID tableId) {
+        return oneTableOnly && (expectedTableId == null || !expectedTableId.equals(tableId));
     }
 
     public void activateGame(UUID gameId, UUID playerId) {

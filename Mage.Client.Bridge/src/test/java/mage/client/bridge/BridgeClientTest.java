@@ -3,6 +3,7 @@ package mage.client.bridge;
 import mage.cards.decks.DeckCardInfo;
 import mage.cards.decks.DeckCardLists;
 import mage.constants.PhaseStep;
+import mage.players.PlayerType;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -21,6 +22,25 @@ class BridgeClientTest {
         assertThat(steps.getYourTurn().isPhaseStepSet(PhaseStep.END_TURN)).isFalse();
         assertThat(steps.getOpponentTurn().isPhaseStepSet(PhaseStep.UPKEEP)).isFalse();
         assertThat(steps.getOpponentTurn().isPhaseStepSet(PhaseStep.PRECOMBAT_MAIN)).isTrue();
+    }
+
+    @Test
+    void aTableSeatsAnyMixOfBridgesAndBotsUpToFour() {
+        var four = BridgeClient.tableOptions("t", "Commander Free For All", "Variant Magic - Commander", 3, 1);
+        assertThat(four.getPlayerTypes()).containsExactly(PlayerType.HUMAN, PlayerType.HUMAN, PlayerType.HUMAN, PlayerType.COMPUTER_MAD);
+        assertThat(four.isSingleGameTourney()).isTrue();
+        assertThat(four.getFreeMulligans()).isEqualTo(1);
+        var duel = BridgeClient.tableOptions("t", "Two Player Duel", "Constructed - Modern", 2, 0);
+        assertThat(duel.getPlayerTypes()).containsExactly(PlayerType.HUMAN, PlayerType.HUMAN);
+        assertThat(duel.isSingleGameTourney()).isFalse();
+        assertThatThrownBy(() -> BridgeClient.tableOptions("t", "x", "y", 4, 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> BridgeClient.tableOptions("t", "x", "y", 1, 0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void nobodyMaySeeAHandUnlessASpectatorClientTurnsItOn() {
+        assertThat(BridgeClient.handRequestsAllowed()).isFalse();
+        withSystemProperty("xmage.bridge.allowHandRequests", "true", () -> assertThat(BridgeClient.handRequestsAllowed()).isTrue());
     }
 
     @Test

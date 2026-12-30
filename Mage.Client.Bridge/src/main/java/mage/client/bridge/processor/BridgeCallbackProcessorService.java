@@ -246,6 +246,11 @@ public final class BridgeCallbackProcessorService
     public void handleStartGame(UUID gameId, Object data) {
         TableClientMessage message = (TableClientMessage) data;
         UUID startTableId = message.getCurrentTableId();
+        if (processorState.gameState().isAnotherTable(startTableId)) {
+            boolean quit = sessionSupplier.get().quitMatch(gameId);
+            logger.warn("[" + username + "] Left an older unfinished game " + gameId + " on table " + startTableId + " (quit=" + quit + ")");
+            return;
+        }
         String ignoreReason = startGameFlowManager().ignoreReasonForStartGame(
             startTableId,
             processorState.gameState().keepAliveAfterGame()
@@ -331,15 +336,26 @@ public final class BridgeCallbackProcessorService
         advancePendingFlows.run();
     }
 
+    /**
+     * Whether a game log line says this seat's player lost. The whole name has to match: "Steven has lost the game" also
+     * holds "Steve", which marked a living player dead (found 2026-12-30, before four-player tables with real names).
+     */
+    static boolean isOwnLoss(String message, String username) {
+        if (message == null || username == null) {
+            return false;
+        }
+        String text = message.replaceAll("<[^>]*>", "").replaceAll("\\s+", " ").trim();
+        return java.util.regex.Pattern.compile("(?<![\\p{L}\\p{N}_-])" + java.util.regex.Pattern.quote(username) + " has lost the game")
+            .matcher(text).find();
+    }
+
     @Override
     public void handleChatMessage(Object data) {
         if (data instanceof ChatMessage chatMessage) {
             if (chatMessage.getMessageType() == ChatMessage.MessageType.GAME) {
                 String message = chatMessage.getMessage();
                 if (!processorState.gameState().playerDead()
-                        && message != null
-                        && message.contains("has lost the game")
-                        && message.contains(username)) {
+                        && isOwnLoss(message, username)) {
                     processorState.gameState().markPlayerDead();
                     logger.info("[" + username + "] Player death detected from game log");
                 }
@@ -371,6 +387,10 @@ public final class BridgeCallbackProcessorService
     public void handleUserRequestDialog(Object data) {
         UserRequestMessage request = (UserRequestMessage) data;
         if (request.getButton1Action() == mage.constants.PlayerAction.ADD_PERMISSION_TO_SEE_HAND_CARDS) {
+            if (!mage.client.bridge.BridgeClient.handRequestsAllowed()) {
+                logger.info("[" + username + "] Refused " + request.getRelatedUserName() + "'s request to see this hand");
+                return;
+            }
             logger.info("[" + username + "] Auto-granting hand permission to " + request.getRelatedUserName());
             sessionSupplier.get().sendPlayerAction(
                 mage.constants.PlayerAction.ADD_PERMISSION_TO_SEE_HAND_CARDS,
@@ -421,8 +441,22 @@ public final class BridgeCallbackProcessorService
         if (updated) {
             processorState.interactionState().advanceTurn(gameView);
             projectPublishedGameState.accept(gameView, source);
+            if (!processorState.gameState().playerDead() && hasLeft(gameView, processorState.gameState().currentPlayerId())) {
+                processorState.gameState().markPlayerDead();
+                logger.info("[" + username + "] Out of the game (" + source + ")");
+                advancePendingFlows.run();
+            }
         }
         return updated;
+    }
+
+    /**
+     * Whether the table shows this seat's player as gone. XMage says "has lost the game" for a loss but not for a concede
+     * or a timeout, so with others still playing the seat waited for the whole table to finish (2026-12-30).
+     */
+    static boolean hasLeft(GameView gameView, UUID playerId) {
+        return playerId != null && gameView.getPlayers() != null
+            && gameView.getPlayers().stream().anyMatch(p -> playerId.equals(p.getPlayerId()) && p.hasLeft());
     }
 
     private boolean cleanupGame(UUID gameId) {

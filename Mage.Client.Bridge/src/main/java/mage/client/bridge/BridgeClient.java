@@ -118,11 +118,10 @@ public class BridgeClient {
         connection.setSocketWriteTimeout(30000);   // 30s (default 10s too short for large game states)
         connection.setNumberOfCallRetries(3);      // JBoss default (default 1 fails on transient errors)
 
-        // Set user data with allowRequestShowHandCards=true so spectators can see hands
         UserData userData = new UserData(
                 UserGroup.PLAYER,
                 0, // avatarId
-                true, // allowRequestShowHandCards - important for streaming spectators
+                handRequestsAllowed(), // allowRequestShowHandCards: off, or any seat or watcher could see this hand
                 false, // confirmEmptyManaPool — suppress "mana left in pool" GAME_ASK prompts
                 prioritySteps(),
                 "world", // flagName
@@ -138,6 +137,14 @@ public class BridgeClient {
                 "" // userIdStr
         );
         connection.setUserData(userData);
+
+        // Before connecting: XMage offers an unfinished game the moment a player's name comes back.
+        String onlyTable = System.getProperty("xmage.bridge.tableId");
+        if (!keepAlive && onlyTable != null) {
+            callbackHandler.playOnlyAt(UUID.fromString(onlyTable));
+        } else if (!keepAlive && "bridge".equalsIgnoreCase(getStringSetting(args, "--opponent-type", "xmage.bridge.opponentType", "cpu"))) {
+            callbackHandler.playOnlyAt(null);
+        }
 
         logger.info("Connecting to server...");
         if (!session.connectStart(connection)) {
@@ -356,6 +363,49 @@ public class BridgeClient {
         return java.util.Arrays.stream(value.split("\\|")).map(String::trim).filter(v -> !v.isEmpty()).toArray(String[]::new);
     }
 
+    /** Whether other people may ask to see this seat's hand. Off unless a spectator client needs it. */
+    public static boolean handRequestsAllowed() {
+        return Boolean.getBoolean("xmage.bridge.allowHandRequests");
+    }
+
+    /** The table every bridge match uses: so many player seats (each its own bridge), then so many XMage bots. */
+    static MatchOptions tableOptions(String name, String gameType, String deckType, int players, int bots) {
+        if (players < 1 || bots < 0 || players + bots < 2 || players + bots > 4) {
+            throw new IllegalArgumentException("A table seats 2 to 4, not " + players + " players and " + bots + " bots");
+        }
+        MatchOptions options = new MatchOptions(name, gameType, players + bots > 2);
+        for (int i = 0; i < players; i++) {
+            options.getPlayerTypes().add(PlayerType.HUMAN);
+        }
+        for (int i = 0; i < bots; i++) {
+            options.getPlayerTypes().add(PlayerType.COMPUTER_MAD);
+        }
+        options.setDeckType(deckType);
+        options.setAttackOption(MultiplayerAttackOption.MULTIPLE);
+        options.setRange(RangeOfInfluence.ALL);
+        options.setWinsNeeded(1);
+        options.setMatchTimeLimit(MatchTimeLimit.NONE);
+        options.setMatchBufferTime(MatchBufferTime.NONE);
+        options.setFreeMulligans(gameType.toLowerCase().contains("commander") ? 1 : 0);
+        options.setSkillLevel(SkillLevel.CASUAL);
+        options.setRollbackTurnsAllowed(true);
+        options.setQuitRatio(100);
+        options.setMinimumRating(0);
+        options.setSpectatorsAllowed(true);
+        return options;
+    }
+
+    private static boolean seatBots(Session session, UUID roomId, UUID tableId, String[] decks, String[] names) throws Exception {
+        for (int i = 0; i < decks.length; i++) {
+            String name = i < names.length && !names[i].isBlank() ? names[i] : "Mage" + (i + 2);
+            if (!session.joinTable(roomId, tableId, name, PlayerType.COMPUTER_MAD, 1, loadDeck(decks[i]), "")) {
+                logger.error("Failed to join pod CPU seat as " + name + " with " + decks[i]);
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static UUID createAndStartCpuMatch(
             Session session,
             UUID roomId,
@@ -372,23 +422,7 @@ public class BridgeClient {
             String[] podDecks = splitSetting(System.getProperty("xmage.bridge.podDecks", ""));
             String[] podNames = splitSetting(System.getProperty("xmage.bridge.podNames", ""));
             boolean pod = podDecks.length > 0;
-            MatchOptions options = new MatchOptions(pod ? "Steve Pod" : "Headless Match", gameType, pod);
-            options.getPlayerTypes().add(PlayerType.HUMAN);
-            for (int i = 0; i <= podDecks.length; i++) {
-                options.getPlayerTypes().add(PlayerType.COMPUTER_MAD);
-            }
-            options.setDeckType(deckType);
-            options.setAttackOption(MultiplayerAttackOption.MULTIPLE);
-            options.setRange(RangeOfInfluence.ALL);
-            options.setWinsNeeded(1);
-            options.setMatchTimeLimit(MatchTimeLimit.NONE);
-            options.setMatchBufferTime(MatchBufferTime.NONE);
-            options.setFreeMulligans(gameType.toLowerCase().contains("commander") ? 1 : 0);
-            options.setSkillLevel(SkillLevel.CASUAL);
-            options.setRollbackTurnsAllowed(true);
-            options.setQuitRatio(100);
-            options.setMinimumRating(0);
-            options.setSpectatorsAllowed(true);
+            MatchOptions options = tableOptions(pod ? "Steve Pod" : "Headless Match", gameType, deckType, 1, podDecks.length + 1);
 
             TableView table = session.createTable(roomId, options);
             if (table == null) {
@@ -406,13 +440,8 @@ public class BridgeClient {
                 logger.error("Failed to join CPU seat as " + opponentName);
                 return null;
             }
-            for (int i = 0; i < podDecks.length; i++) {
-                String name = i < podNames.length && !podNames[i].isBlank() ? podNames[i] : "Mage" + (i + 2);
-                DeckCardLists podDeck = loadDeck(podDecks[i]);
-                if (podDeck == null || !session.joinTable(roomId, tableId, name, PlayerType.COMPUTER_MAD, 1, podDeck, "")) {
-                    logger.error("Failed to join pod CPU seat as " + name + " with " + podDecks[i]);
-                    return null;
-                }
+            if (!seatBots(session, roomId, tableId, podDecks, podNames)) {
+                return null;
             }
             if (!session.startMatch(roomId, tableId)) {
                 logger.error("startMatch returned false for table " + tableId);
@@ -426,28 +455,18 @@ public class BridgeClient {
     }
 
     /**
-     * Magic Steve (Steve vs. Steven): creates a table with two human seats, joins the first, and starts the match once
-     * the second bridge has joined (mage-bench's observer does the same for its pilots). Prints the table id for the
-     * launcher, which then starts the second bridge with -Dxmage.bridge.tableId.
+     * Magic Steve: creates a table for several bridges, joins the first seat, and starts the match once every seat is
+     * taken (mage-bench's observer does the same for its pilots). Prints the table id for the launcher, which then starts
+     * the other bridges with -Dxmage.bridge.tableId. -Dxmage.bridge.playerSeats is how many bridges sit down, this one
+     * included (2 unless told); podDecks and podNames add XMage bots, which this bridge seats itself.
      */
     private static UUID hostBridgeMatch(Session session, UUID roomId, String username, DeckCardLists deck,
                                         String gameType, String deckType) {
         try {
-            MatchOptions options = new MatchOptions("Steve vs Steven", gameType, false);
-            options.getPlayerTypes().add(PlayerType.HUMAN);
-            options.getPlayerTypes().add(PlayerType.HUMAN);
-            options.setDeckType(deckType);
-            options.setAttackOption(MultiplayerAttackOption.MULTIPLE);
-            options.setRange(RangeOfInfluence.ALL);
-            options.setWinsNeeded(1);
-            options.setMatchTimeLimit(MatchTimeLimit.NONE);
-            options.setMatchBufferTime(MatchBufferTime.NONE);
-            options.setFreeMulligans(gameType.toLowerCase().contains("commander") ? 1 : 0);
-            options.setSkillLevel(SkillLevel.CASUAL);
-            options.setRollbackTurnsAllowed(true);
-            options.setQuitRatio(100);
-            options.setMinimumRating(0);
-            options.setSpectatorsAllowed(true);
+            String[] podDecks = splitSetting(System.getProperty("xmage.bridge.podDecks", ""));
+            String[] podNames = splitSetting(System.getProperty("xmage.bridge.podNames", ""));
+            int players = Integer.getInteger("xmage.bridge.playerSeats", 2);
+            MatchOptions options = tableOptions("Bridge Table", gameType, deckType, players, podDecks.length);
             TableView table = session.createTable(roomId, options);
             if (table == null) {
                 logger.error("createTable returned null");
@@ -458,7 +477,11 @@ public class BridgeClient {
                 logger.error("Failed to join the host seat as " + username);
                 return null;
             }
-            logger.info("Hosting bridge table " + tableId);
+            if (!seatBots(session, roomId, tableId, podDecks, podNames)) {
+                session.removeTable(roomId, tableId);
+                return null;
+            }
+            logger.info("Hosting bridge table " + tableId + " for " + players + " bridges and " + podDecks.length + " bots");
             System.out.println("STEVE_BRIDGE_TABLE " + tableId);
             System.out.flush();
             Thread starter = new Thread(() -> {
@@ -470,7 +493,7 @@ public class BridgeClient {
                             for (TableView tv : tables) {
                                 if (tableId.equals(tv.getTableId()) && tv.getTableState() == TableState.READY_TO_START) {
                                     boolean started = session.startMatch(roomId, tableId);
-                                    logger.info("Both seats joined; startMatch=" + started + " for table " + tableId);
+                                    logger.info("Every seat joined; startMatch=" + started + " for table " + tableId);
                                     System.out.println((started ? "STEVE_BRIDGE_MATCH_STARTED " : "STEVE_BRIDGE_MATCH_FAILED ") + tableId);
                                     System.out.flush();
                                     return;
@@ -484,7 +507,7 @@ public class BridgeClient {
                         logger.warn("Error polling the bridge table: " + e.getMessage());
                     }
                 }
-                logger.error("Timed out waiting for the second bridge to join table " + tableId);
+                logger.error("Timed out waiting for the other bridges to join table " + tableId);
                 System.out.println("STEVE_BRIDGE_MATCH_TIMEOUT " + tableId);
                 System.out.flush();
             }, "Steve-Bridge-MatchStarter");
