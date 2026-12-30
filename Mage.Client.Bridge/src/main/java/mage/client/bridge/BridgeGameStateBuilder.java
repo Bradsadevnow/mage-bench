@@ -2,6 +2,7 @@ package mage.client.bridge;
 
 import mage.constants.CardType;
 import mage.constants.SubType;
+import mage.client.bridge.processor.CommanderColors;
 import mage.players.PlayableObjectsList;
 import mage.view.CardView;
 import mage.view.CombatGroupView;
@@ -28,6 +29,7 @@ public final class BridgeGameStateBuilder {
     private static final Pattern COMMANDER_CASTS_PATTERN = Pattern.compile("(\\d+) times? played from the command zone");
     private static final Pattern COMMANDER_DAMAGE_PATTERN = Pattern.compile("did (\\d+) combat damage to player (.+?)\\.");
 
+    private final CommanderColors commanderColors = new CommanderColors();
     private final BridgeCardFormatter cardFormatter;
     private final BridgeViewLocator viewLocator;
 
@@ -41,6 +43,7 @@ public final class BridgeGameStateBuilder {
 
     public List<Map<String, Object>> buildPlayersArray(GameView gameView, UUID myPlayerId) {
         var players = new ArrayList<Map<String, Object>>();
+        commanderColors.observe(gameView);
 
         var damageReceivedByName = new HashMap<String, Map<String, Integer>>();
 
@@ -171,6 +174,11 @@ public final class BridgeGameStateBuilder {
 
                     List<String> rules = BridgePromptFormatting.stripHtmlList(perm.getRules());
                     if (rules != null && !rules.isEmpty()) {
+                        String colors = commanderColors.line(player.getPlayerId(), rules);
+                        if (colors != null) {
+                            rules = new ArrayList<>(rules);
+                            rules.add(colors);
+                        }
                         permInfo.put("rules", rules);
                         commanderTax = Math.max(commanderTax, parseCommanderTax(rules));
                         recordCommanderDamage(cardFormatter.safeDisplayName(perm), rules, damageReceivedByName);

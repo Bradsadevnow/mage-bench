@@ -25,6 +25,7 @@ public final class BridgeInteractionState {
     private final Set<UUID> calledOffCasts = new HashSet<>();
     // Magic Steve: the payment under way (see ManaPaymentSolver).
     private String owedCost = null;
+    private final CommanderColors commanderColors = new CommanderColors();
     private ManaPaymentSolver.Step paymentStep = null;
     // Magic Steve: the colors tapped so far for a spell that counts them (converge, sunburst), and which spell that is.
     private UUID countedFor = null;
@@ -71,6 +72,7 @@ public final class BridgeInteractionState {
         if (gameView == null) {
             return;
         }
+        commanderColors.observe(gameView);
         int turn = gameView.getTurn();
         if (turn == lastTurnNumber) {
             return;
@@ -82,6 +84,10 @@ public final class BridgeInteractionState {
         interactionsThisTurn = 0;
         resetPoolManaTracking();
         clearManaPlan();
+    }
+
+    public CommanderColors commanderColors() {
+        return commanderColors;
     }
 
     /** XMage asked for mana: what is owed, with the tap about to be made (null: not planned). */
@@ -225,6 +231,7 @@ public final class BridgeInteractionState {
         calledOffCasts.clear();
         paymentTries.clear();
         special = null;
+        commanderColors.clear();
         endPayment();
         resetPoolManaTracking();
         clearManaPlan();

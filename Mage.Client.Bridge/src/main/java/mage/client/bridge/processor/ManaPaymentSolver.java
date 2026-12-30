@@ -80,6 +80,8 @@ public final class ManaPaymentSolver {
     private static final Pattern FEED = Pattern.compile("^\\{(?:[1WUBRGC]|[WUBRG]/[WUBRG])\\}$");
     private static final Pattern FIXED = Pattern.compile("^(?:\\{[WUBRGC]\\})+$");
     private static final Pattern ANY = Pattern.compile("^(one|two|three) mana of any (?:one )?color$", Pattern.CASE_INSENSITIVE);
+    /** Command Tower with the commander's colors filled in (CommanderColors). */
+    private static final Pattern ONE_OF = Pattern.compile("^one mana of ((?:\\{[WUBRG]\\})+)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern CHOSEN_COLOR_MANA = Pattern.compile("\\bAdd (one|two|three) mana of the chosen color", Pattern.CASE_INSENSITIVE);
     private static final Pattern CHOSEN_COLOR = Pattern.compile("^Chosen color:\\s*(\\w+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern LANDS = Pattern.compile("^one mana of any type that a land you control could produce$", Pattern.CASE_INSENSITIVE);
@@ -239,6 +241,15 @@ public final class ManaPaymentSolver {
                 default -> 3;
             };
             return new Ability(line, feed, List.of(), EnumSet.range(Color.W, Color.G), count, price);
+        }
+        Matcher oneOf = ONE_OF.matcher(effect);
+        if (oneOf.matches()) {
+            var colors = EnumSet.noneOf(Color.class);
+            Matcher s = SYMBOL.matcher(oneOf.group(1));
+            while (s.find()) {
+                colors.add(color(s.group(1)));
+            }
+            return new Ability(line, feed, List.of(), colors, 1, price);
         }
         if (LANDS.matcher(effect).matches() && !landTypes.isEmpty()) {
             return new Ability(line, feed, List.of(), EnumSet.copyOf(landTypes), 1, price);

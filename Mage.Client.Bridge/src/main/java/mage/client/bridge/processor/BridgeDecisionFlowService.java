@@ -1588,7 +1588,8 @@ public final class BridgeDecisionFlowService {
         for (Map.Entry<UUID, String> choice : picker.getChoices().entrySet()) {
             String text = BridgePromptFormatting.stripHtml(choice.getValue());
             if (tapped != null) {
-                text = ManaPaymentSolver.whole(text, tapped.getRules(), tapped.getName());
+                text = CommanderColors.named(ManaPaymentSolver.whole(text, tapped.getRules(), tapped.getName()),
+                    processorState.interactionState().commanderColors().of(view.getMyPlayer().getPlayerId()));
             }
             ManaPaymentSolver.Ability offered = ManaPaymentSolver.read(text, landTypes);
             if (offered == null) {
@@ -1706,6 +1707,7 @@ public final class BridgeDecisionFlowService {
                 && ManaPaymentSolver.isFor(BridgePromptFormatting.stripHtml(messageText), spell.getName());
             boolean eldrazi = spell != null && spell.getColor() != null && spell.getColor().isColorless()
                 && spell.getSubTypes().contains(mage.constants.SubType.ELDRAZI);
+            Set<ManaPaymentSolver.Color> identity = state.commanderColors().of(me.getPlayerId());
             var sources = new ArrayList<ManaPaymentSolver.Source>();
             for (Map.Entry<UUID, PlayableObjectStats> entry : playable.getObjects().entrySet()) {
                 List<String> abilities = entry.getValue().getAllManaAbilityNames().stream().map(BridgePromptFormatting::stripHtml).toList();
@@ -1719,6 +1721,7 @@ public final class BridgeDecisionFlowService {
                 }
                 sources.add(new ManaPaymentSolver.Source(entry.getKey().toString(), abilities.stream()
                     .map(text -> ManaPaymentSolver.whole(text, permanent.getRules(), permanent.getName()))
+                    .map(text -> CommanderColors.named(text, identity))
                     .map(text -> eldrazi ? ManaPaymentSolver.eldraziMana(text) : text)
                     .map(text -> creature ? ManaPaymentSolver.creatureMana(text) : text).toList(), permanent.isCreature()));
             }
