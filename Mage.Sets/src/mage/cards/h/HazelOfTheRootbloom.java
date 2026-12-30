@@ -8,6 +8,7 @@ import mage.abilities.costs.common.PayLifeCost;
 import mage.abilities.costs.common.TapSourceCost;
 import mage.abilities.costs.common.TapVariableTargetCost;
 import mage.abilities.dynamicvalue.common.GetXValue;
+import mage.abilities.dynamicvalue.common.PermanentsOnBattlefieldCount;
 import mage.abilities.effects.common.CreateTokenCopyTargetEffect;
 import mage.abilities.effects.mana.AddManaInAnyCombinationEffect;
 import mage.abilities.mana.SimpleManaAbility;
@@ -17,6 +18,7 @@ import mage.constants.*;
 import mage.filter.FilterPermanent;
 import mage.filter.common.FilterControlledPermanent;
 import mage.filter.predicate.permanent.TappedPredicate;
+import mage.filter.predicate.mageobject.AnotherPredicate;
 import mage.filter.predicate.permanent.TokenPredicate;
 import mage.game.Game;
 import mage.game.permanent.Permanent;
@@ -31,11 +33,16 @@ import java.util.UUID;
 public final class HazelOfTheRootbloom extends CardImpl {
 
     private static final FilterControlledPermanent filter = new FilterControlledPermanent("untapped tokens you control");
+    // How much it could make, for the playable list. A token copy of Hazel can't tap itself twice.
+    private static final FilterControlledPermanent filterMana = new FilterControlledPermanent("other untapped tokens you control");
     private static final FilterPermanent filter2 = new FilterControlledPermanent("token you control");
 
     static {
         filter.add(TappedPredicate.UNTAPPED);
         filter.add(TokenPredicate.TRUE);
+        filterMana.add(TappedPredicate.UNTAPPED);
+        filterMana.add(TokenPredicate.TRUE);
+        filterMana.add(AnotherPredicate.instance);
         filter2.add(TokenPredicate.TRUE);
     }
 
@@ -49,7 +56,7 @@ public final class HazelOfTheRootbloom extends CardImpl {
         this.toughness = new MageInt(5);
 
         // {T}, Pay 2 life, Tap X untapped tokens you control: Add X mana in any combination of colors.
-        Ability ability = new SimpleManaAbility(Zone.BATTLEFIELD, new AddManaInAnyCombinationEffect(GetXValue.instance, GetXValue.instance,
+        Ability ability = new SimpleManaAbility(Zone.BATTLEFIELD, new AddManaInAnyCombinationEffect(GetXValue.instance, new PermanentsOnBattlefieldCount(filterMana),
                 ColoredManaSymbol.W, ColoredManaSymbol.U, ColoredManaSymbol.B, ColoredManaSymbol.R, ColoredManaSymbol.G), new TapSourceCost());
         ability.addCost(new PayLifeCost(2));
         ability.addCost(new TapVariableTargetCost(filter));

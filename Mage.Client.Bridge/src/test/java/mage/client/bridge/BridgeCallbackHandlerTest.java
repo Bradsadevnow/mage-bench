@@ -45,6 +45,7 @@ import mage.util.SubTypes;
 import mage.view.AbilityPickerView;
 import mage.view.CardView;
 import mage.view.CardsView;
+import mage.view.CombatGroupView;
 import mage.view.GameClientMessage;
 import mage.view.GameView;
 import mage.view.ManaPoolView;
@@ -1016,6 +1017,71 @@ class BridgeCallbackHandlerTest {
         List<Map<String, Object>> items = formatter.buildStackItems(
             gameView(8, List.of(playerView(playerId, "TestPlayer", "p2")), stack), playerId, true, true);
         assertThat(items.getFirst().get("targets").toString()).contains("Orc Army Token (no longer on the battlefield)");
+    }
+
+    @Test
+    void onlyAttackersComingAtThisPlayerAreOfferedToBlock() throws Exception {
+        BridgeCallbackHandler handler = new BridgeMageClient("TestPlayer").getCallbackHandler();
+        UUID me = UUID.randomUUID(), other = UUID.randomUUID(), walker = UUID.randomUUID(), blocker = UUID.randomUUID();
+        PlayerView mine = playerView(me, "TestPlayer", "p1");
+        mine.getBattlefield().put(blocker, permanentView(blocker, "p5", "Bibliophile", false));
+        mine.getBattlefield().put(walker, permanentView(walker, "p6", "Walker", false));
+        GameView view = gameView(7, List.of(mine, playerView(other, "Other", "p2")), new CardsView());
+        setField(view, "myPlayerId", me);
+        setField(view, "combat", new ArrayList<>(List.of(
+            combatGroup(me, "At Me"), combatGroup(other, "At Other"), combatGroup(walker, "At My Walker"))));
+        setField(handler, "lastGameView", view);
+        var options = new LinkedHashMap<String, Serializable>();
+        options.put("possibleBlockers", new ArrayList<>(List.of(blocker)));
+        UUID gameId = UUID.randomUUID();
+        addActiveGame(handler, gameId);
+        enqueueCallback(handler, ClientCallbackMethod.GAME_SELECT, gameId, new GameClientMessage(view, options, "Select blockers"));
+        handler.awaitProcessorIdle();
+
+        assertThat(handler.getActionChoices(null).incoming_attackers).extracting(a -> a.get("name"))
+            .containsExactly("At Me", "At My Walker");
+    }
+
+    @Test
+    void aLongCreatureTypeListIncludesTheTypesInPlay() throws Exception {
+        BridgeCallbackHandler handler = new BridgeMageClient("TestPlayer").getCallbackHandler();
+        setField(handler, "publishedDecklist", new mage.client.bridge.mcp.BridgePublishedDecklistSnapshot(Map.of(), Set.of("Elf")));
+        UUID me = UUID.randomUUID(), other = UUID.randomUUID(), goblin = UUID.randomUUID();
+        PlayerView theirs = playerView(other, "Other", "p2");
+        PermanentView token = permanentView(goblin, "p9", "Goblin Token", false);
+        setField(token, "cardTypes", List.of(CardType.CREATURE));
+        setField(token, "subTypes", new SubTypes(mage.constants.SubType.GOBLIN));
+        theirs.getBattlefield().put(goblin, token);
+        GameView view = gameView(7, List.of(playerView(me, "TestPlayer", "p1"), theirs), new CardsView());
+        setField(view, "myPlayerId", me);
+        setField(handler, "lastGameView", view);
+        var types = new LinkedHashSet<String>(List.of("Elf", "Goblin", "Zombie"));
+        for (int i = 0; i < 60; i++) {
+            types.add("Type" + i);
+        }
+        ChoiceImpl choice = new ChoiceImpl(true);
+        choice.setMessage("Choose a creature type");
+        choice.setChoices(types);
+        UUID gameId = UUID.randomUUID();
+        addActiveGame(handler, gameId);
+        enqueueCallback(handler, ClientCallbackMethod.GAME_CHOOSE_CHOICE, gameId,
+            new GameClientMessage(view, Collections.<String, Serializable>emptyMap(), choice));
+        handler.awaitProcessorIdle();
+
+        assertThat(handler.getActionChoices(null).choices).extracting(c -> c.get("description"))
+            .containsExactlyInAnyOrder("Elf", "Goblin");
+    }
+
+    private static CombatGroupView combatGroup(UUID defender, String attacker) throws Exception {
+        CombatGroupView group = (CombatGroupView) UNSAFE.allocateInstance(CombatGroupView.class);
+        UUID id = UUID.randomUUID();
+        CardsView attackers = new CardsView();
+        attackers.put(id, permanentView(id, "p" + (20 + attacker.length()), attacker, false));
+        setField(group, "attackers", attackers);
+        setField(group, "blockers", new CardsView());
+        setField(group, "defenderName", "someone");
+        setField(group, "defenderId", defender);
+        return group;
     }
 
     @Test

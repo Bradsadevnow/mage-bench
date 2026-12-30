@@ -112,7 +112,7 @@ public final class BridgePublishedQueryBuilder {
             case GAME_PLAY_MANA, GAME_PLAY_XMANA -> backingChoices = buildManaChoices(result, data, gameView);
             case GAME_TARGET -> backingChoices = buildTargetChoices(result, data, gameView, projectionInputs.currentPlayerId());
             case GAME_CHOOSE_ABILITY -> backingChoices = buildAbilityChoices(result, data);
-            case GAME_CHOOSE_CHOICE -> backingChoices = buildChoiceChoices(result, data);
+            case GAME_CHOOSE_CHOICE -> backingChoices = buildChoiceChoices(result, data, gameView);
             case GAME_CHOOSE_PILE -> backingChoices = buildPileChoices(result, data);
             case GAME_GET_AMOUNT -> backingChoices = buildAmountChoices(result, data);
             case GAME_GET_MULTI_AMOUNT -> backingChoices = buildMultiAmountChoices(result, data);
@@ -539,7 +539,11 @@ public final class BridgePublishedQueryBuilder {
 
                     var incomingAttackers = new ArrayList<Map<String, Object>>();
                     if (gameView != null && gameView.getCombat() != null) {
+                        PlayerView me = gameView.getMyPlayer();
                         for (CombatGroupView group : gameView.getCombat()) {
+                            if (!attacksMe(group, me)) {
+                                continue;
+                            }
                             for (CardView attacker : group.getAttackers().values()) {
                                 var attackerInfo = new HashMap<String, Object>();
                                 if (attacker.getId() != null) {
@@ -788,7 +792,7 @@ public final class BridgePublishedQueryBuilder {
         return indexToUuid;
     }
 
-    private List<Object> buildChoiceChoices(ActionResult result, Object data) {
+    private List<Object> buildChoiceChoices(ActionResult result, Object data, GameView gameView) {
         GameClientMessage msg = (GameClientMessage) data;
         Choice choice = msg.getChoice();
         result.response_type = "index";
@@ -829,8 +833,9 @@ public final class BridgePublishedQueryBuilder {
 
         int totalChoices = choiceList.size();
         if (totalChoices >= 50) {
-            Set<String> deckTypes = deckCreatureTypesSupplier.get();
-            if (!deckTypes.isEmpty()) {
+            Set<String> likelyTypes = new java.util.HashSet<>(deckCreatureTypesSupplier.get());
+            if (!likelyTypes.isEmpty()) {
+                likelyTypes.addAll(creatureTypesInPlay(gameView));
                 var filtered = new ArrayList<Map<String, Object>>();
                 var filteredKeys = new ArrayList<Object>();
                 int idx = 0;
@@ -839,7 +844,7 @@ public final class BridgePublishedQueryBuilder {
                     // XMage labels the types it sees in play or in hand "Eldrazi (me)"; the key stays "Eldrazi".
                     // Matching the label alone dropped exactly the types the player holds (Magic Steve, 2026-12-23).
                     Object key = indexToKey.get(i);
-                    if (deckTypes.contains(desc) || (key instanceof String keyName && deckTypes.contains(keyName))) {
+                    if (likelyTypes.contains(desc) || (key instanceof String keyName && likelyTypes.contains(keyName))) {
                         var entry = new HashMap<String, Object>();
                         entry.put("index", idx);
                         entry.put("description", desc);
@@ -852,7 +857,7 @@ public final class BridgePublishedQueryBuilder {
                     choiceList = filtered;
                     indexToKey = filteredKeys;
                     result.note = "Showing " + filtered.size()
-                        + " types from your deck (" + totalChoices
+                        + " types from your deck and the battlefield (" + totalChoices
                         + " total available). Use choose_action(text='TypeName') for any other type.";
                 }
             }
@@ -860,6 +865,29 @@ public final class BridgePublishedQueryBuilder {
 
         result.choices = choiceList;
         return indexToKey;
+    }
+
+    /** With more than two players, only what comes at this player or their permanents can be blocked by them. */
+    private static boolean attacksMe(CombatGroupView group, PlayerView me) {
+        UUID defender = group.getDefenderId();
+        return me == null || defender == null || defender.equals(me.getPlayerId()) || me.getBattlefield().containsKey(defender);
+    }
+
+    /** Pact of the Serpent on a player with twenty Goblins: the type to name was on the table, not in the deck. */
+    private static Set<String> creatureTypesInPlay(GameView gameView) {
+        var types = new java.util.HashSet<String>();
+        if (gameView == null || gameView.getPlayers() == null) {
+            return types;
+        }
+        for (PlayerView player : gameView.getPlayers()) {
+            for (PermanentView permanent : player.getBattlefield().values()) {
+                if (permanent.isCreature() && permanent.getSubTypes() != null) {
+                    permanent.getSubTypes().stream().filter(type -> type.getSubTypeSet() == mage.constants.SubTypeSet.CreatureType)
+                        .forEach(type -> types.add(type.toString()));
+                }
+            }
+        }
+        return types;
     }
 
     private List<Object> buildPileChoices(ActionResult result, Object data) {
