@@ -63,33 +63,83 @@ public class ManaOptions extends LinkedHashSet<Mana> {
             //perform a union of all existing options and the new options
             List<Mana> copy = new ArrayList<>(this);
             this.clear();
+            boolean keepConditions = copy.size() <= MAX_OPTIONS_WITH_CONDITIONS;
+            boolean onlyConditional = true;
             for (ActivatedManaAbilityImpl ability : abilities) {
                 for (Mana netMana : ability.getNetMana(game)) {
                     checkManaReplacementAndTriggeredMana(ability, game, netMana);
                     for (Mana triggeredManaVariation : getTriggeredManaVariations(game, ability, netMana)) {
-                        SkipAddMana:
+                        onlyConditional &= keepConditions && triggeredManaVariation instanceof ConditionalMana;
                         for (Mana mana : copy) {
-                            Mana newMana = new Mana();
-                            newMana.add(mana);
-                            newMana.add(triggeredManaVariation);
-                            for (Mana existingMana : this) {
-                                if (existingMana.equalManaValue(newMana)) {
-                                    continue SkipAddMana;
-                                }
-                                Mana moreValuable = Mana.getMoreValuableMana(newMana, existingMana);
-                                if (moreValuable != null) {
-                                    // only keep the more valuable mana
-                                    existingMana.setToMana(moreValuable);
-                                    continue SkipAddMana;
-                                }
-                            }
-                            this.add(newMana);
+                            addUnlessCovered(combine(mana, triggeredManaVariation, keepConditions));
                         }
                     }
 
                 }
             }
+            if (onlyConditional) {
+                // everything it makes is restricted: a spell that can't use it is still paid without it
+                copy.forEach(this::addUnlessCovered);
+            }
         }
+    }
+
+    /**
+     * Magic Steve: each land with restricted mana can double the options, so past this many the restrictions are dropped,
+     * as they always were before (a spell may be listed that can't be paid for; none is hidden).
+     */
+    private static final int MAX_OPTIONS_WITH_CONDITIONS = 256;
+
+    /**
+     * Magic Steve: both amounts as one option, still restricted if either is. Eldrazi Temple's {C}{C} lost its "only
+     * for colorless Eldrazi" here, so two Temples listed a {4} planeswalker as castable.
+     */
+    private static Mana combine(Mana mana, Mana added, boolean keepConditions) {
+        Mana res;
+        if (keepConditions && mana instanceof ConditionalMana) {
+            res = mana.copy();
+            res.add(added);
+        } else if (keepConditions && added instanceof ConditionalMana) {
+            res = added.copy();
+            res.add(mana);
+        } else {
+            res = new Mana();
+            res.add(mana);
+            res.add(added);
+        }
+        return res;
+    }
+
+    /**
+     * Add an option, keeping only the more valuable of two that are restricted the same way
+     */
+    private void addUnlessCovered(Mana newMana) {
+        for (Mana existingMana : this) {
+            boolean sameRestriction = existingMana instanceof ConditionalMana
+                    ? newMana instanceof ConditionalMana && ((ConditionalMana) existingMana).getConditions().equals(((ConditionalMana) newMana).getConditions())
+                    : !(newMana instanceof ConditionalMana);
+            if (!sameRestriction) {
+                if (!(existingMana instanceof ConditionalMana)) {
+                    // as much mana without the restriction already covers it
+                    Mana amount = new Mana();
+                    amount.setToMana(newMana);
+                    if (existingMana.equalManaValue(amount) || Mana.getMoreValuableMana(existingMana, amount) == existingMana) {
+                        return;
+                    }
+                }
+                continue;
+            }
+            if (existingMana.equalManaValue(newMana)) {
+                return;
+            }
+            Mana moreValuable = Mana.getMoreValuableMana(newMana, existingMana);
+            if (moreValuable != null) {
+                // only keep the more valuable mana
+                existingMana.setToMana(moreValuable);
+                return;
+            }
+        }
+        this.add(newMana);
     }
 
     private void addManaVariation(List<Mana> netManas, ActivatedManaAbilityImpl ability, Game game) {

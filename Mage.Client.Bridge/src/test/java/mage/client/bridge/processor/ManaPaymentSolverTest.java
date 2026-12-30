@@ -150,6 +150,19 @@ class ManaPaymentSolverTest {
         return land("castle", "{T}: Add {G}.", creature ? ManaPaymentSolver.creatureMana(SIX) : SIX);
     }
 
+    /** Summoner's Pact, 2026-12-30_05-29-32: four lands pay {2}{G}{G}, once Sunken Citadel's chosen color is read. */
+    @Test
+    void sunkenCitadelsChosenColorPaysAPact() {
+        var rules = List.of("{T}: Add one mana of the chosen color.",
+            "{T}: Add two mana of the chosen color. Spend this mana only to activate abilities of land sources.", "Chosen color: <i>Green</i>");
+        var citadel = land("citadel", rules.subList(0, 2).stream().map(r -> ManaPaymentSolver.whole(r, rules, "Sunken Citadel")).toArray(String[]::new));
+        assertEquals("{T}: Add {G}.", citadel.abilities().get(0));
+        assertNull(ManaPaymentSolver.read(citadel.abilities().get(1), ALL), "its second ability can't pay a Pact");
+        String six = "{2}{G}{G}, {T}: Add {G}{G}{G}{G}{G}{G}. Spend this mana only to cast creature spells or activate abilities of creatures.";
+        assertEquals(4, pay("{2}{G}{G}", List.of(land("a", "{T}: Add {G}.", six), land("b", "{T}: Add {G}.", six), land("f", "{T}: Add {G}."), citadel)).size());
+        assertEquals(rules.get(0), ManaPaymentSolver.whole(rules.get(0), rules.subList(0, 2), "Sunken Citadel"), "no color shown: left unreadable");
+    }
+
     /** Primeval Titan, 2026-12-30: Castle Garenbrig and four lands make six, but a land was tapped for Titan first. */
     @Test
     void castleGarenbrigIsFedByFourOtherLandsForACreature() {

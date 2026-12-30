@@ -80,6 +80,8 @@ public final class ManaPaymentSolver {
     private static final Pattern FEED = Pattern.compile("^\\{(?:[1WUBRGC]|[WUBRG]/[WUBRG])\\}$");
     private static final Pattern FIXED = Pattern.compile("^(?:\\{[WUBRGC]\\})+$");
     private static final Pattern ANY = Pattern.compile("^(one|two|three) mana of any (?:one )?color$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CHOSEN_COLOR_MANA = Pattern.compile("\\bAdd (one|two|three) mana of the chosen color", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CHOSEN_COLOR = Pattern.compile("^Chosen color:\\s*(\\w+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern LANDS = Pattern.compile("^one mana of any type that a land you control could produce$", Pattern.CASE_INSENSITIVE);
     private static final Pattern CARES_ABOUT_COLORS = Pattern.compile(
         "\\b(?:converge|sunburst|adamant)\\b|mana (?:was |were )?spent to cast|colors? of mana spent|\\} was spent", Pattern.CASE_INSENSITIVE);
@@ -138,12 +140,34 @@ public final class ManaPaymentSolver {
      * The whole line is in the permanent's own rules; the text is returned as given when no single rule matches.
      */
     static String whole(String text, Collection<String> rules, String name) {
-        if (text == null || !text.endsWith("...") || rules == null) {
+        if (text == null || rules == null) {
             return text;
+        }
+        if (!text.endsWith("...")) {
+            return withChosenColor(text, rules);
         }
         String head = generic(text.substring(0, text.length() - 3), name);
         List<String> found = rules.stream().filter(Objects::nonNull).map(r -> generic(r, name)).filter(r -> r.startsWith(head)).distinct().toList();
-        return found.size() == 1 ? found.get(0) : text;
+        return withChosenColor(found.size() == 1 ? found.get(0) : text, rules);
+    }
+
+    /**
+     * Sunken Citadel's "Add one mana of the chosen color", with the color its own rules show ("Chosen color: Green"). Unread, a
+     * Pact four lands could pay had no plan, and the pilot was asked and lost (2026-12-30_05-29-32).
+     */
+    private static String withChosenColor(String text, Collection<String> rules) {
+        Matcher chosen = CHOSEN_COLOR_MANA.matcher(text);
+        if (!chosen.find()) {
+            return text;
+        }
+        Color color = rules.stream().filter(Objects::nonNull).map(r -> CHOSEN_COLOR.matcher(generic(r, null))).filter(Matcher::find)
+            .map(m -> color(m.group(1))).filter(Objects::nonNull).findFirst().orElse(null);
+        int count = switch (chosen.group(1).toLowerCase(java.util.Locale.ROOT)) {
+            case "one" -> 1;
+            case "two" -> 2;
+            default -> 3;
+        };
+        return color == null ? text : text.substring(0, chosen.start(1)) + ("{" + color + "}").repeat(count) + text.substring(chosen.end());
     }
 
     private static String generic(String text, String name) {

@@ -48,6 +48,7 @@ public class ConditionalManaEffect extends ManaEffect {
     public List<Mana> getNetMana(Game game, Ability source) {
         List<Mana> netMana = new ArrayList<>();
         if (game != null) {
+            source = asIfActivated(game, source);
             if (condition.apply(game, source)) {
                 return effect.getNetMana(game, source);
             } else if (otherwiseEffect != null) {
@@ -55,6 +56,19 @@ public class ConditionalManaEffect extends ManaEffect {
             }
         }
         return netMana;
+    }
+
+    /**
+     * Magic Steve: before it is activated, an ability on a permanent has no source zcc, so a condition that looks up
+     * "exiled with this" (Ugin's Labyrinth) found nothing and the playable list counted {C} for a land that makes {C}{C}.
+     */
+    private static Ability asIfActivated(Game game, Ability source) {
+        if (source.getStackMomentSourceZCC() != 0 || game.getPermanent(source.getSourceId()) == null) {
+            return source;
+        }
+        Ability copy = source.copy();
+        copy.setSourceObjectZoneChangeCounter(game.getPermanent(source.getSourceId()).getZoneChangeCounter(game));
+        return copy;
     }
 
     @Override
