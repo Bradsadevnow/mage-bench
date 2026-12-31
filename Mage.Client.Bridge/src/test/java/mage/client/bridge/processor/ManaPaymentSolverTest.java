@@ -257,6 +257,24 @@ class ManaPaymentSolverTest {
         assertEquals(Color.U, step.color());
     }
 
+    /** Mana Leak off an Island and a Spawn was offered, then cancelled one mana short (2026-12-31_21-09-15, decision 29). */
+    @Test
+    void anEldraziSpawnPaysWhenNothingElseCan() {
+        Source island = land("p97", "{T}: Add {U}.");
+        Source spawn = new Source("p134", List.of("Sacrifice this creature: Add {C}."), true);
+        assertEquals(List.of("p97", "p134"), pay("{1}{U}", List.of(spawn, island)).stream().map(Step::sourceId).sorted(java.util.Comparator.reverseOrder()).toList());
+        Source birds = new Source("p10", List.of("{T}: Add one mana of any color."), true);
+        assertFalse(pay("{1}{U}", List.of(spawn, island, birds)).stream().anyMatch(s -> "p134".equals(s.sourceId())), "never while a tap will do");
+        assertNull(ManaPaymentSolver.next("{U}{U}", List.of(spawn, island), List.of(), ALL), "its mana is colorless");
+        assertEquals("Sacrifice {this}: Add {C}.", ManaPaymentSolver.whole("Sacrifice Eldrazi Scion Token: Add {C}.", List.of(), "Eldrazi Scion Token"));
+    }
+
+    @Test
+    void neverPicksWhatToSacrifice() {
+        assertNull(ManaPaymentSolver.next("{1}", List.of(land("p1", "Sacrifice a creature: Add {C}{C}.")), List.of(), ALL));
+        assertNull(ManaPaymentSolver.next("{1}", List.of(land("p1", "Discard a card: Add {C}.")), List.of(), ALL));
+    }
+
     @Test
     void staysOutOfWhatItCannotRead() {
         Source temple = land("p1", "{T}: Add {C}.", "{T}: Add {C}{C}. Spend this mana only to cast colorless Eldrazi spells or activate abilities of colorless Eldrazi.");

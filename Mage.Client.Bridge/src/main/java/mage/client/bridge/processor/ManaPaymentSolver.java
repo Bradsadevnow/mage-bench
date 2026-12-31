@@ -71,6 +71,8 @@ public final class ManaPaymentSolver {
     private static final Pattern LIFE = Pattern.compile("^Pay (\\d+) life$", Pattern.CASE_INSENSITIVE);
     private static final Pattern COUNTER = Pattern.compile("^Remove (?:a|an|one) \\S+ counter from .+$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SACRIFICE = Pattern.compile("^Sacrifice .+$", Pattern.CASE_INSENSITIVE);
+    /** Eldrazi Spawn's whole cost. "Sacrifice a creature" (Phyrexian Altar) is the pilot's choice, never this. */
+    private static final Pattern SACRIFICE_SELF = Pattern.compile("^Sacrifice (?:\\{this\\}|this (?:artifact|creature|permanent|token|land|enchantment))$", Pattern.CASE_INSENSITIVE);
     private static final Pattern CREATURE_ONLY = Pattern.compile("\\.\\s+Spend this mana only to cast creature spells(?: or activate abilities of creatures)?\\.?$", Pattern.CASE_INSENSITIVE);
     /** Left on a restricted ability that may pay for this spell: it still can't pay for another land's ability. */
     private static final String THIS_SPELL_ONLY = ". (this spell only)";
@@ -145,6 +147,9 @@ public final class ManaPaymentSolver {
         if (text == null || rules == null) {
             return text;
         }
+        if (name != null && !name.isEmpty()) {
+            text = text.replace("Sacrifice " + name + ":", "Sacrifice {this}:");
+        }
         if (!text.endsWith("...")) {
             return withChosenColor(text, rules);
         }
@@ -196,12 +201,12 @@ public final class ManaPaymentSolver {
         }
         String feed = null;
         int price = 0;
-        boolean taps = false;
+        boolean spends = false;   // it taps, or it is gone: either way it can be used once
         for (String part : m.group(1).split(",\\s*")) {
             String cost = part.trim();
             Matcher life = LIFE.matcher(cost);
             if (cost.equals("{T}")) {
-                taps = true;
+                spends = true;
             } else if (feed == null && (FEED.matcher(cost).matches() || BIG_FEED.matcher(cost).matches())) {
                 feed = cost.substring(1, cost.length() - 1);
             } else if (life.matches()) {
@@ -210,11 +215,12 @@ public final class ManaPaymentSolver {
                 price += 4;
             } else if (SACRIFICE.matcher(cost).matches()) {
                 price += 20;
+                spends |= SACRIFICE_SELF.matcher(cost).matches();
             } else {
                 return null;
             }
         }
-        if (!taps) {
+        if (!spends) {
             return null;
         }
         String effect = LAST_COUNTER.matcher(m.group(2).trim().replace(THIS_SPELL_ONLY, "")).replaceFirst("");
@@ -283,9 +289,6 @@ public final class ManaPaymentSolver {
         for (Source source : sources) {
             var read = new ArrayList<Ability>();
             for (String text : source.abilities()) {
-                if (!text.contains("{T}")) {
-                    continue;   // never tapped automatically
-                }
                 Ability ability = read(text, landTypes);
                 if (ability != null) {
                     read.add(ability);
